@@ -1131,37 +1131,56 @@ pub fn spawn_app_store(
         let vents = |commands: &mut Commands| {
             let v = commands.spawn((ChildOf(bay), Node { column_gap: Val::Px(4.0), ..default() })).id();
             for _ in 0..4 {
-                commands.spawn((ChildOf(v), Node { width: Val::Px(3.0), height: Val::Px(30.0), ..default() }, BackgroundColor(STEEL_BORDER.with_alpha(0.7))));
+                commands.spawn((
+                    ChildOf(v),
+                    Node { width: Val::Px(3.0), height: Val::Px(if tex.is_some() { 54.0 } else { 30.0 }), ..default() },
+                    BackgroundColor(STEEL_BORDER.with_alpha(0.7)),
+                ));
             }
         };
+        let accent = crate::upgrade_art::upgrade_accent_color(*id);
         vents(&mut commands);
-        commands.spawn((
-            ChildOf(bay),
-            Node { padding: UiRect::all(Val::Px(3.0)), border: UiRect::all(Val::Px(2.0)), ..default() },
-            BorderColor { left: STEEL_LIGHT, top: STEEL_LIGHT, right: STEEL_BORDER, bottom: STEEL_BORDER },
-            BackgroundColor(INK_BLACK),
-            children![(
-                Node {
-                    width: Val::Px(104.0),
-                    height: Val::Px(50.0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border: plate_rect((0.0, 0.0, 0.0, 4.0)),
-                    ..default()
-                },
-                BorderColor::all(HAZARD_DARK.mix(&HAZARD_YELLOW, 0.35)),
-                BackgroundColor(HAZARD_YELLOW),
-                children![text(id.icon(), 24.0, INK_BLACK)],
-            )],
-        ));
+        if let Some(t) = tex {
+            commands.spawn((
+                ChildOf(bay),
+                Node { padding: UiRect::all(Val::Px(3.0)), border: UiRect::all(Val::Px(2.0)), ..default() },
+                BorderColor { left: accent, top: accent, right: STEEL_BORDER, bottom: INK_BLACK },
+                BackgroundColor(INK_BLACK),
+                hard_shadow(3.0),
+                children![(
+                    Node { width: Val::Px(92.0), height: Val::Px(92.0), ..default() },
+                    ImageNode::new(t.upgrade_icon(*id)),
+                )],
+            ));
+        } else {
+            commands.spawn((
+                ChildOf(bay),
+                Node { padding: UiRect::all(Val::Px(3.0)), border: UiRect::all(Val::Px(2.0)), ..default() },
+                BorderColor { left: STEEL_LIGHT, top: STEEL_LIGHT, right: STEEL_BORDER, bottom: STEEL_BORDER },
+                BackgroundColor(INK_BLACK),
+                children![(
+                    Node {
+                        width: Val::Px(104.0),
+                        height: Val::Px(50.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        border: plate_rect((0.0, 0.0, 0.0, 4.0)),
+                        ..default()
+                    },
+                    BorderColor::all(HAZARD_DARK.mix(&HAZARD_YELLOW, 0.35)),
+                    BackgroundColor(HAZARD_YELLOW),
+                    children![text(id.icon(), 24.0, INK_BLACK)],
+                )],
+            ));
+        }
         vents(&mut commands);
-        // Name over a short caution dash, then the pitch.
+        // Name over a short themed dash, then the pitch.
         commands.spawn((
             ChildOf(body),
             Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(5.0), margin: UiRect::top(Val::Px(2.0)), ..default() },
             children![
                 text(id.name().to_uppercase(), 22.0, BONE_TEXT),
-                (Node { width: Val::Px(44.0), height: Val::Px(3.0), ..default() }, BackgroundColor(HAZARD_YELLOW)),
+                (Node { width: Val::Px(44.0), height: Val::Px(3.0), ..default() }, BackgroundColor(accent)),
             ],
         ));
         commands.spawn((

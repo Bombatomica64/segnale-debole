@@ -984,11 +984,24 @@ fn spawn_loadout_screen(
     for id in UpgradeId::ALL {
         let t = MetaTarget::App(id);
         let c = rivet_card(&mut commands, app_grid, t, UiRect { left: Val::Px(8.0), right: Val::Px(7.0), top: Val::Px(4.0), bottom: Val::Px(5.0) }, 4.0);
-        commands.spawn((
-            ChildOf(c),
-            row(JustifyContent::FlexStart, 6.0),
-            children![text(id.icon(), 12.0, HAZARD_YELLOW), (MetaName(t), text(app_short_name(id), 13.0, BONE_TEXT))],
-        ));
+        let head = commands.spawn((ChildOf(c), row(JustifyContent::FlexStart, 6.0))).id();
+        if let Some(ui_tex) = tex {
+            commands.spawn((
+                ChildOf(head),
+                Node {
+                    width: Val::Px(26.0),
+                    height: Val::Px(26.0),
+                    flex_shrink: 0.0,
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BorderColor::all(INK_BLACK),
+                ImageNode::new(ui_tex.upgrade_icon(id)),
+            ));
+        } else {
+            commands.spawn((ChildOf(head), text(id.icon(), 12.0, HAZARD_YELLOW)));
+        }
+        commands.spawn((ChildOf(head), MetaName(t), text(app_short_name(id), 13.0, BONE_TEXT)));
         let bottom = commands.spawn((ChildOf(c), row(JustifyContent::SpaceBetween, 6.0))).id();
         commands.spawn((ChildOf(bottom), status_tag(p, t, 10.0)));
         if !id.is_core() {
