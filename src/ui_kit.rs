@@ -38,7 +38,8 @@ use crate::assets_gen::hash_noise;
 use crate::hud::{text, MenuAction, MenuButton};
 use crate::meta_ui::MetaCard;
 use crate::meta_ui::MetaTarget;
-use crate::state::AppState;
+use crate::state::{AppState, UpgradeId};
+use crate::upgrade_art::create_upgrade_icons;
 
 // ---------------------------------------------------------------------------
 // Palette
@@ -441,6 +442,8 @@ pub struct UiKitTextures {
     pub plate_bg: Handle<Image>,
     /// `64x64` RF static grain (tile, low alpha, on card surfaces).
     pub noise_strip: Handle<Image>,
+    /// `64x64` procedural pixel-art illustrations indexed by [`UpgradeId::ALL`].
+    upgrade_icons: [Handle<Image>; UpgradeId::ALL.len()],
 }
 
 pub struct UiKitPlugin;
@@ -466,7 +469,14 @@ impl UiKitTextures {
             grunge_bg: images.add(gen_grunge_bg().into_image()),
             plate_bg: images.add(gen_plate_bg().into_image()),
             noise_strip: images.add(gen_noise_strip().into_image()),
+            upgrade_icons: create_upgrade_icons(images),
         }
+    }
+
+    /// Procedural `64x64` pixel-art illustration for an App Store upgrade.
+    pub fn upgrade_icon(&self, id: UpgradeId) -> Handle<Image> {
+        let idx = UpgradeId::ALL.iter().position(|u| *u == id).unwrap_or(0);
+        self.upgrade_icons[idx].clone()
     }
 
     /// The tape texture authored closest to a `height`-px strip, and the

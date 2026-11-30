@@ -42,6 +42,7 @@ pub mod style_emblem;
 pub mod touch;
 pub mod touch_hud;
 pub mod trials;
+pub mod upgrade_art;
 pub mod upgrades;
 pub mod weapons;
 
