@@ -52,8 +52,10 @@
     #boot .bars i:nth-child(3) { height: 70%; animation-delay: .3s; }
     #boot .bars i:nth-child(4) { height: 100%; animation-delay: .45s; }
     #boot .hint { font-size: 11px; color: var(--ash); letter-spacing: 0.12em; max-width: 34em; }
+    #boot.error { z-index: 10; }
     #boot.error .bars i { background: var(--red); animation: none; opacity: .35; }
     #boot.error .status { color: var(--red); }
+    html.boot-error #fs-prompt, html.boot-error #rotate { display: none !important; }
     /* Faint CRT scanlines over the boot card only. */
     #boot::after {
       content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -198,6 +200,7 @@
 
       function fail(msg, detail) {
         failed = true;
+        document.documentElement.classList.add("boot-error");
         boot.classList.add("error");
         boot.classList.remove("done");
         status.textContent = msg;
@@ -210,12 +213,25 @@
 
       // Portrait phones: the rotate card hides itself in landscape (CSS);
       // PLAY IN PORTRAIT dismisses it for the rest of the session.
+      // Rotating into portrait mid-fight pauses the game so demons don't kill
+      // the player behind the overlay.
       if (storeGet("sd-portrait-ok") === "1") root.classList.add("portrait-ok");
       document.getElementById("portrait-ok").addEventListener("click", function () {
         root.classList.add("portrait-ok");
         storeSet("sd-portrait-ok", "1");
         canvas.focus();
       });
+      if (window.matchMedia) {
+        var portraitMq = window.matchMedia("(pointer: coarse) and (orientation: portrait)");
+        var onPortraitChange = function (e) {
+          if (e.matches && booted && !failed && !root.classList.contains("portrait-ok")) {
+            var ev = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
+            canvas.dispatchEvent(ev);
+          }
+        };
+        if (portraitMq.addEventListener) portraitMq.addEventListener("change", onPortraitChange);
+        else if (portraitMq.addListener) portraitMq.addListener(onPortraitChange);
+      }
 
       // Fullscreen: standard, WebKit and old Gecko spellings. iPhone Safari
       // only fullscreens <video>, so it gets an Add to Home Screen tip instead

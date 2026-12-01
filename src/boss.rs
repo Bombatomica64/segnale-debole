@@ -462,7 +462,7 @@ fn fire_boss_attack(commands: &mut Commands, fx: &FxAssets, e: &Enemy, phase: Bo
                 let a = -spread + spread * 0.5 * k as f32;
                 let d = Quat::from_rotation_y(a) * fwd;
                 let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Fire);
-                commands.entity(shot).insert(ShotSource(e.kind));
+                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
             }
         }
         BossAttack::EmpVolley => {
@@ -472,7 +472,7 @@ fn fire_boss_attack(commands: &mut Commands, fx: &FxAssets, e: &Enemy, phase: Bo
             for k in 0..n {
                 let d = (Quat::from_rotation_y(k as f32 * std::f32::consts::TAU / n as f32) * flat + Vec3::Y * tilt).normalize();
                 let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * (e.stats.proj_speed + 3.0), e.stats.proj_damage * 0.7, 0.3, BurstColor::Cyan);
-                commands.entity(shot).insert(ShotSource(e.kind));
+                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
             }
         }
     }

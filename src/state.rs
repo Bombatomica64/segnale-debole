@@ -380,12 +380,23 @@ impl RunMode {
 pub enum DeathCause {
     /// Melee strike or projectile of a demon kind.
     Enemy(EnemyKind),
+    /// Static-Enraged Imp (attacker was inside a 0-1 bar Dead Zone).
+    EnragedImp,
     /// Lava trench / hazard floor tick.
     HazardPit,
     /// The player's own Signal-Mortar blast (rocket jump self-damage).
     SelfBlast,
+    /// Explosive server-rack barrel blast.
+    BarrelBlast,
     #[default]
     Unknown,
+}
+
+impl DeathCause {
+    /// Classify a demon hit using the attacker's actual enrage state.
+    pub fn from_enemy(kind: EnemyKind, enraged: bool) -> Self {
+        if kind == EnemyKind::Imp && enraged { DeathCause::EnragedImp } else { DeathCause::Enemy(kind) }
+    }
 }
 
 #[derive(Resource, Debug, Clone)]

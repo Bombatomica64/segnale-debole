@@ -66,7 +66,7 @@ fn lethal_phase_stalker_bolt_is_the_recorded_cause_of_death() {
     app.world_mut().spawn((
         LevelEntity,
         EnemyProjectile { vel: Vec3::new(0.0, -0.5, 0.0), damage: 40.0, radius: 0.3, life: 2.0, color: BurstColor::Gore },
-        ShotSource(EnemyKind::PhaseStalker),
+        ShotSource(EnemyKind::PhaseStalker, false),
         Transform::from_translation(at),
     ));
     for _ in 0..20 {

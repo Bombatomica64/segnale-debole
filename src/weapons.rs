@@ -673,7 +673,12 @@ pub fn compute_blast_jump(player_pos: Vec3, blast: Vec3, splash_radius: f32, sel
 /// (horizontal clamped to the hard cap so the CPMA over-cap bleed carries it)
 /// and detach from the ground. Returns the HP lost.
 pub fn apply_rocket_jump(player: &mut Player, jump: &RocketJump) -> f32 {
-    let lost = player.apply_damage_from(jump.self_damage, crate::state::DeathCause::SelfBlast);
+    apply_blast_jump(player, jump, crate::state::DeathCause::SelfBlast)
+}
+
+/// [`apply_rocket_jump`] with an explicit [`DeathCause`] (rockets vs barrels).
+pub fn apply_blast_jump(player: &mut Player, jump: &RocketJump, cause: crate::state::DeathCause) -> f32 {
+    let lost = player.apply_damage_from(jump.self_damage, cause);
     let mut v = player.velocity + jump.impulse;
     let h = Vec2::new(v.x, v.z);
     if h.length() > AIR_SPEED_HARD_CAP {
@@ -3264,7 +3269,7 @@ fn barrel_detonations(
             if launched {
                 jump.self_damage = 0.0;
             }
-            apply_rocket_jump(&mut p, &jump);
+            apply_blast_jump(&mut p, &jump, crate::state::DeathCause::BarrelBlast);
         }
         decals.push(DecalRequest::floor(DecalKind::Scorch, blast - Vec3::Y * BARREL_CENTER_Y, 2.8));
         spawn_flash_light(&mut commands, blast, Color::srgb(1.0, 0.42, 0.12), 3_200_000.0, 18.0, 0.32);

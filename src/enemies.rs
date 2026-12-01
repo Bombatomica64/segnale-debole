@@ -914,9 +914,9 @@ pub struct EnemyProjectile {
     pub color: BurstColor,
 }
 
-/// Demon kind that fired an [`EnemyProjectile`] (cause-of-death attribution).
+/// Demon kind + enrage flag that fired an [`EnemyProjectile`] (cause-of-death attribution).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShotSource(pub EnemyKind);
+pub struct ShotSource(pub EnemyKind, pub bool);
 
 /// Body visual state bits (index into [`EnemyLookMaterials::body`]).
 pub const LOOK_ENRAGED: usize = 1;
@@ -2795,7 +2795,7 @@ pub(crate) fn enemy_ai(
             }
             e.trigger_attack_anim(true);
             let hurt = player.invuln_timer <= 0.0;
-            player.apply_damage_from(e.stats.melee_damage * if e.enraged { 1.3 } else { 1.0 } * incoming, DeathCause::Enemy(e.kind));
+            player.apply_damage_from(e.stats.melee_damage * if e.enraged { 1.3 } else { 1.0 } * incoming, DeathCause::from_enemy(e.kind, e.enraged));
             if hurt {
                 sfx.play(SfxEvent::Hurt);
             }
@@ -2822,7 +2822,7 @@ pub(crate) fn enemy_ai(
                             let dir = (aim - eye).normalize_or_zero();
                             let start = eye + dir * (e.stats.radius + 0.4);
                             let shot = spawn_enemy_projectile(&mut commands, &fx, start, dir * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Spark);
-                            commands.entity(shot).insert(ShotSource(e.kind));
+                            commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
                             spawn_burst(&mut commands, &fx, start, BurstColor::Spark, 6, 4.0, 0.08);
                             e.trigger_attack_anim(false);
                             sfx.play_at(SfxEvent::EnemyFire, start);
@@ -2887,7 +2887,7 @@ pub(crate) fn enemy_ai(
                     e.stats.proj_radius,
                     if caco_purple { BurstColor::Gore } else { color },
                 );
-                commands.entity(shot).insert(ShotSource(e.kind));
+                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
             }
             e.trigger_attack_anim(false);
             sfx.play_at(SfxEvent::EnemyFire, eye);
@@ -3032,7 +3032,7 @@ pub(crate) fn move_enemy_projectiles(
         let hit_player = [0.3f32, 0.9, 1.5].iter().any(|h| segment_point_distance(from, clip_to, pfeet + Vec3::Y * *h) < p.radius + PLAYER_RADIUS);
         if hit_player {
             let hurt = player.invuln_timer <= 0.0;
-            let cause = source.map_or(DeathCause::Unknown, |s| DeathCause::Enemy(s.0));
+            let cause = source.map_or(DeathCause::Unknown, |s| DeathCause::from_enemy(s.0, s.1));
             player.apply_damage_from(p.damage * incoming, cause);
             if hurt {
                 sfx.play(SfxEvent::Hurt);

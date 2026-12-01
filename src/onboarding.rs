@@ -20,7 +20,6 @@ use bevy::ui::UiGlobalTransform;
 use crate::enemies::{Enemy, EnemyKind};
 use crate::extraction::ExtractionState;
 use crate::fx::HudFeed;
-use crate::gamepad::GamepadInput;
 use crate::meta::ProfileStore;
 use crate::player::Player;
 use crate::signal::{SignalState, TOWER_RING_RADIUS};
@@ -32,28 +31,27 @@ use crate::ui_kit::{ACID_GREEN, ASH_DIM, BONE_TEXT, HAZARD_YELLOW, INK_BLACK};
 // Cause of death
 // ---------------------------------------------------------------------------
 
-/// Game Over diagnosis for `cause`: `(headline, tactical tip)`. `bars` is the
-/// signal the player died at (an Imp kill in a 0-1 bar Dead Zone was an
-/// enraged one).
-pub fn death_cause_tip(cause: DeathCause, bars: u8) -> (&'static str, &'static str) {
+/// Game Over diagnosis for `cause`: `(headline, tactical tip)`.
+pub fn death_cause_tip(cause: DeathCause, _bars: u8) -> (&'static str, &'static str) {
     match cause {
         DeathCause::Enemy(EnemyKind::PhaseStalker) => {
             ("DOWNED BY PHASE STALKER", "DISPATCH: \"Pull it into 2+ bars or shoot after the purple flash.\"")
         }
-        DeathCause::Enemy(EnemyKind::Imp) if bars <= 1 => {
+        DeathCause::EnragedImp => {
             ("DOWNED BY ENRAGED IMP", "DISPATCH: \"0-bar static drives Imps feral. Smash Jammers first.\"")
         }
-        DeathCause::Enemy(EnemyKind::Imp) => ("DOWNED BY IMP", "DISPATCH: \"Keep strafing - never hold still for a pack.\"") ,
+        DeathCause::Enemy(EnemyKind::Imp) => ("DOWNED BY IMP", "DISPATCH: \"Keep strafing - never hold still for a pack.\""),
         DeathCause::Enemy(EnemyKind::JammerFiend) => {
             ("DOWNED BY JAMMER FIEND", "DISPATCH: \"9.5m Dead Zone kills 5G Overclock. Burst it first.\"")
         }
-        DeathCause::Enemy(EnemyKind::RelaySniper) => ("DOWNED BY RELAY SNIPER", "DISPATCH: \"Break line-of-sight on the red laser to cancel it.\"") ,
-        DeathCause::Enemy(EnemyKind::Cacodemon) => ("DOWNED BY CACODEMON", "DISPATCH: \"Strafe wide - its plasma orbs lead slow targets.\"") ,
-        DeathCause::Enemy(EnemyKind::HellBaron) => ("DOWNED BY HELL BARON", "DISPATCH: \"Keep range, circle pillars, feed it rockets.\"") ,
-        DeathCause::Enemy(EnemyKind::CarrierDaemon) => ("DOWNED BY CARRIER DAEMON", "DISPATCH: \"Break both blue Shield Pylons to drop its shield.\"") ,
-        DeathCause::HazardPit => ("DOWNED BY LAVA TRENCH", "DISPATCH: \"Dash clean across - air control catches the ledge.\"") ,
-        DeathCause::SelfBlast => ("DOWNED BY OWN BLAST", "DISPATCH: \"Blast Thrusters halves self-damage. Watch your feet.\"") ,
-        DeathCause::Unknown => ("SIGNAL LOST", "DISPATCH: \"Stay above 2 bars and keep moving. New pod ready.\"") ,
+        DeathCause::Enemy(EnemyKind::RelaySniper) => ("DOWNED BY RELAY SNIPER", "DISPATCH: \"Break line-of-sight on the red laser to cancel it.\""),
+        DeathCause::Enemy(EnemyKind::Cacodemon) => ("DOWNED BY CACODEMON", "DISPATCH: \"Strafe wide - its plasma orbs lead slow targets.\""),
+        DeathCause::Enemy(EnemyKind::HellBaron) => ("DOWNED BY HELL BARON", "DISPATCH: \"Keep range, circle pillars, feed it rockets.\""),
+        DeathCause::Enemy(EnemyKind::CarrierDaemon) => ("DOWNED BY CARRIER DAEMON", "DISPATCH: \"Break both blue Shield Pylons to drop its shield.\""),
+        DeathCause::HazardPit => ("DOWNED BY LAVA TRENCH", "DISPATCH: \"Dash clean across - air control catches the ledge.\""),
+        DeathCause::SelfBlast => ("DOWNED BY OWN BLAST", "DISPATCH: \"Blast Thrusters halves self-damage. Watch your feet.\""),
+        DeathCause::BarrelBlast => ("DOWNED BY BARREL BLAST", "DISPATCH: \"Watch red barrels - punch them away or shoot from range.\""),
+        DeathCause::Unknown => ("SIGNAL LOST", "DISPATCH: \"Stay above 2 bars and keep moving. New pod ready.\""),
     }
 }
 
@@ -82,7 +80,7 @@ impl TacticalHint {
             TacticalHint::EnragedImp => "DISPATCH: \"0 bars! Static enrages Imps - get to 2+ bars!\"",
             TacticalHint::PhaseStalker => "DISPATCH: \"Purple Stalker blinks in dead zones - shoot flash.\"",
             TacticalHint::JammerFiend => "DISPATCH: \"Jammer Fiend eating your carrier! Kill it first.\"",
-            TacticalHint::SignalTower => "DISPATCH: \"Tower locked! Hold the ring for SOS uplink.\"",
+            TacticalHint::SignalTower => "DISPATCH: \"Tower ahead! Touch mast (or E in ring) for SOS.\"",
         }
     }
 
@@ -191,7 +189,7 @@ fn tactical_callouts(
 pub const BRIEFING_RULES: [&str; 3] = [
     "1. Follow the bars to the Signal Tower.",
     "2. Kill Jammers & purple Dead-Zone demons.",
-    "3. Hold the Tower ring, survive, extract.",
+    "3. Touch Tower mast (or E), survive, extract.",
 ];
 /// Seconds the briefing card stays up (it never blocks input).
 pub const BRIEFING_SECS: f32 = 12.0;
@@ -221,7 +219,21 @@ pub fn briefing_alpha(remaining: f32) -> f32 {
 #[derive(Component)]
 struct BriefingCard;
 
-fn arm_and_spawn_briefing(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<RunStats>, mut brief: ResMut<FieldBriefing>) {
+fn clear_briefing(mut brief: ResMut<FieldBriefing>) {
+    brief.remaining = 0.0;
+}
+
+fn arm_and_spawn_briefing(
+    mut commands: Commands,
+    store: Option<Res<ProfileStore>>,
+    run: Res<RunStats>,
+    ui_scale: Option<Res<UiScale>>,
+    mut brief: ResMut<FieldBriefing>,
+) {
+    if run.mode == RunMode::TimeTrial {
+        brief.remaining = 0.0;
+        return;
+    }
     let runs = store.map_or(1, |s| s.profile.stats.runs_played);
     if should_brief(runs, &run, brief.shown) {
         brief.shown = true;
@@ -230,6 +242,8 @@ fn arm_and_spawn_briefing(mut commands: Commands, store: Option<Res<ProfileStore
     if brief.remaining <= 0.0 {
         return;
     }
+    let boost = crate::hud::portrait_text_boost(ui_scale.map_or(1.0, |s| s.0));
+    let w = (560.0 * boost).min(1160.0);
     let card = commands
         .spawn((
             DespawnOnExit(AppState::Playing),
@@ -238,10 +252,10 @@ fn arm_and_spawn_briefing(mut commands: Commands, store: Option<Res<ProfileStore
                 position_type: PositionType::Absolute,
                 top: Val::Px(96.0),
                 left: Val::Percent(50.0),
-                width: Val::Px(560.0),
-                margin: UiRect::left(Val::Px(-280.0)),
+                width: Val::Px(w),
+                margin: UiRect::left(Val::Px(-w * 0.5)),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.0),
+                row_gap: Val::Px(5.0 * boost),
                 padding: UiRect::axes(Val::Px(16.0), Val::Px(10.0)),
                 border: UiRect { left: Val::Px(4.0), ..UiRect::all(Val::Px(1.0)) },
                 ..default()
@@ -250,11 +264,11 @@ fn arm_and_spawn_briefing(mut commands: Commands, store: Option<Res<ProfileStore
             BackgroundColor(INK_BLACK.with_alpha(0.86)),
         ))
         .id();
-    commands.spawn((ChildOf(card), crate::hud::text("ORBITAL DISPATCH // RESCUE-07", 13.0, HAZARD_YELLOW)));
+    commands.spawn((ChildOf(card), crate::hud::text("ORBITAL DISPATCH // RESCUE-07", 13.0 * boost, HAZARD_YELLOW)));
     for rule in BRIEFING_RULES {
-        commands.spawn((ChildOf(card), crate::hud::text(rule, 17.0, BONE_TEXT)));
+        commands.spawn((ChildOf(card), crate::hud::text(rule, 17.0 * boost, BONE_TEXT)));
     }
-    commands.spawn((ChildOf(card), crate::hud::text("TAP OR [H] TO DISMISS  //  AUTO-HIDES", 11.0, ASH_DIM)));
+    commands.spawn((ChildOf(card), crate::hud::text("TAP OR [H] TO DISMISS  //  AUTO-HIDES", 11.0 * boost, ASH_DIM)));
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -262,7 +276,6 @@ fn tick_briefing(
     mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    pad: Option<Res<GamepadInput>>,
     ptr: Option<Res<UiPointer>>,
     mut brief: ResMut<FieldBriefing>,
     cards: Query<(Entity, &ComputedNode, &UiGlobalTransform, Option<&Children>), With<BriefingCard>>,
@@ -272,7 +285,7 @@ fn tick_briefing(
         return;
     }
     let tapped = ptr.as_deref().is_some_and(|p| p.nearest_click(cards.iter().map(|(e, n, tf, _)| (e, n, tf)), None).is_some());
-    let dismiss = keys.just_pressed(KeyCode::KeyH) || pad.as_deref().is_some_and(|p| p.ping) || tapped;
+    let dismiss = keys.just_pressed(KeyCode::KeyH) || tapped;
     // Leave only the fade tail on a dismiss.
     brief.remaining = if dismiss { brief.remaining.min(0.25) } else { brief.remaining } - time.delta_secs();
     let alpha = briefing_alpha(brief.remaining);
@@ -307,6 +320,9 @@ impl Plugin for OnboardingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TutorialHints>()
             .init_resource::<FieldBriefing>()
+            .add_systems(OnEnter(AppState::MainMenu), clear_briefing)
+            .add_systems(OnEnter(AppState::GameOver), clear_briefing)
+            .add_systems(OnEnter(AppState::Victory), clear_briefing)
             .add_systems(OnEnter(AppState::Playing), arm_and_spawn_briefing)
             .add_systems(Update, (tactical_callouts, tick_briefing).in_set(GameSet::Ui));
     }
@@ -319,7 +335,7 @@ mod tests {
     #[test]
     fn every_death_cause_has_a_headline_and_tip() {
         let mut causes: Vec<DeathCause> = EnemyKind::ALL.into_iter().map(DeathCause::Enemy).collect();
-        causes.extend([DeathCause::HazardPit, DeathCause::SelfBlast, DeathCause::Unknown]);
+        causes.extend([DeathCause::EnragedImp, DeathCause::HazardPit, DeathCause::SelfBlast, DeathCause::BarrelBlast, DeathCause::Unknown]);
         for c in causes {
             for bars in [0, 1, 3, 5] {
                 let (head, tip) = death_cause_tip(c, bars);
@@ -328,9 +344,11 @@ mod tests {
                 assert!(tip.is_ascii(), "the default font has no em dash: {tip}");
             }
         }
+        assert_eq!(DeathCause::from_enemy(EnemyKind::Imp, true), DeathCause::EnragedImp);
+        assert_eq!(DeathCause::from_enemy(EnemyKind::Imp, false), DeathCause::Enemy(EnemyKind::Imp));
         assert_eq!(death_cause_tip(DeathCause::Enemy(EnemyKind::PhaseStalker), 3).0, "DOWNED BY PHASE STALKER");
-        assert_eq!(death_cause_tip(DeathCause::Enemy(EnemyKind::Imp), 1).0, "DOWNED BY ENRAGED IMP");
-        assert_eq!(death_cause_tip(DeathCause::Enemy(EnemyKind::Imp), 4).0, "DOWNED BY IMP");
+        assert_eq!(death_cause_tip(DeathCause::EnragedImp, 4).0, "DOWNED BY ENRAGED IMP");
+        assert_eq!(death_cause_tip(DeathCause::Enemy(EnemyKind::Imp), 0).0, "DOWNED BY IMP");
         assert!(death_cause_tip(DeathCause::Enemy(EnemyKind::JammerFiend), 0).1.contains("9.5m Dead Zone"));
         assert!(death_cause_tip(DeathCause::Enemy(EnemyKind::RelaySniper), 2).1.contains("line-of-sight"));
         assert!(death_cause_tip(DeathCause::Enemy(EnemyKind::CarrierDaemon), 2).1.contains("Shield Pylons"));
@@ -338,6 +356,7 @@ mod tests {
         assert_eq!(death_cause_tip(DeathCause::Enemy(EnemyKind::HellBaron), 2).0, "DOWNED BY HELL BARON");
         assert_eq!(death_cause_tip(DeathCause::HazardPit, 2).0, "DOWNED BY LAVA TRENCH");
         assert!(death_cause_tip(DeathCause::SelfBlast, 2).1.contains("Blast Thrusters"));
+        assert_eq!(death_cause_tip(DeathCause::BarrelBlast, 2).0, "DOWNED BY BARREL BLAST");
     }
 
     #[test]

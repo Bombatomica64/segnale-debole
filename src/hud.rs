@@ -310,6 +310,12 @@ pub fn ui_scale_for(w: f32, h: f32) -> f32 {
     (w / UI_REFERENCE.0).min(h / UI_REFERENCE.1).clamp(UI_SCALE_MIN, 1.0)
 }
 
+/// Extra font multiplier on narrow portrait scales (`UiScale < 0.5`) so key
+/// text blocks (briefing, Game Over diagnosis) stay legible instead of 4-5 px.
+pub fn portrait_text_boost(ui_scale: f32) -> f32 {
+    if !ui_scale.is_finite() || ui_scale >= 0.5 { 1.0 } else { (0.55 / ui_scale.max(0.01)).clamp(1.0, 1.85) }
+}
+
 /// Keep [`UiScale`] fitted to the primary window (resizes, embeds, Android).
 fn fit_ui_scale(window: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
     let Ok(w) = window.single() else { return };
@@ -1436,7 +1442,7 @@ fn spawn_end_screen(
     extras: &EndExtras,
     run: &RunStats,
     loadout: &RunLoadout,
-    (store, seed, lb, mode): (&ProfileStore, &CustomSeedState, &LeaderboardState, InputMode),
+    (store, seed, lb, mode, ui_scale): (&ProfileStore, &CustomSeedState, &LeaderboardState, InputMode, f32),
     tex: Option<&UiKitTextures>,
 ) {
     // Victory stacks the Endless switch + its subtitle under a full unlock
@@ -1484,16 +1490,17 @@ fn spawn_end_screen(
     match extras.diagnosis {
         // What killed you + how to beat it, in place of the flavor line.
         Some((headline, tip)) => {
+            let boost = portrait_text_boost(ui_scale);
             let plate = commands
                 .spawn((
                     ChildOf(root),
                     Node {
-                        max_width: Val::Px(1000.0),
+                        max_width: Val::Px(1160.0),
                         min_width: Val::Px(END_PANEL_MIN_WIDTH),
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
-                        row_gap: Val::Px(2.0),
-                        padding: UiRect::axes(Val::Px(18.0), Val::Px(5.0)),
+                        row_gap: Val::Px(2.0 * boost),
+                        padding: UiRect::axes(Val::Px(18.0), Val::Px(5.0 * boost)),
                         border: plate_rect((4.0, 1.0, 1.0, 1.0)),
                         ..default()
                     },
@@ -1502,9 +1509,9 @@ fn spawn_end_screen(
                 ))
                 .id();
             let head = commands.spawn((ChildOf(plate), Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default() })).id();
-            commands.spawn((ChildOf(head), stamped_tag("DIAGNOSIS", HAZARD_YELLOW, INK_BLACK, 11.0)));
-            commands.spawn((ChildOf(head), text(headline, 19.0, look.accent)));
-            commands.spawn((ChildOf(plate), text(tip, 15.0, BONE_TEXT)));
+            commands.spawn((ChildOf(head), stamped_tag("DIAGNOSIS", HAZARD_YELLOW, INK_BLACK, 11.0 * boost)));
+            commands.spawn((ChildOf(head), text(headline, 19.0 * boost, look.accent)));
+            commands.spawn((ChildOf(plate), text(tip, 15.0 * boost, BONE_TEXT)));
         }
         None => {
             commands.spawn((ChildOf(root), text(look.flavor, if show_splits { 17.0 } else { 19.0 }, BONE_TEXT)));
@@ -1669,10 +1676,12 @@ fn spawn_game_over(
     store: Res<ProfileStore>,
     seed: Res<CustomSeedState>,
     lb: Res<LeaderboardState>,
+    ui_scale: Option<Res<UiScale>>,
     tex: Option<Res<UiKitTextures>>,
 ) {
     let extras = game_over_extras(&run, &store.profile);
-    spawn_end_screen(&mut commands, AppState::GameOver, no_service_look(), false, &extras, &run, &loadout, (&store, &seed, &lb, *mode), tex.as_deref());
+    let scale = ui_scale.map_or(1.0, |s| s.0);
+    spawn_end_screen(&mut commands, AppState::GameOver, no_service_look(), false, &extras, &run, &loadout, (&store, &seed, &lb, *mode, scale), tex.as_deref());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1685,13 +1694,15 @@ fn spawn_victory(
     trial: Res<TimeTrialState>,
     seed: Res<CustomSeedState>,
     lb: Res<LeaderboardState>,
+    ui_scale: Option<Res<UiScale>>,
     tex: Option<Res<UiKitTextures>>,
 ) {
     if run.mode == RunMode::TimeTrial {
         spawn_trial_finish(&mut commands, &run, &trial, (&store, &lb), tex.as_deref());
         return;
     }
-    spawn_end_screen(&mut commands, AppState::Victory, full_signal_look(), true, &EndExtras::default(), &run, &loadout, (&store, &seed, &lb, *mode), tex.as_deref());
+    let scale = ui_scale.map_or(1.0, |s| s.0);
+    spawn_end_screen(&mut commands, AppState::Victory, full_signal_look(), true, &EndExtras::default(), &run, &loadout, (&store, &seed, &lb, *mode, scale), tex.as_deref());
 }
 
 /// Time Trial finish card: final time, PB delta / NEW PB, movement telemetry,
