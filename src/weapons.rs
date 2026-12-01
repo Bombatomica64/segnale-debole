@@ -673,7 +673,7 @@ pub fn compute_blast_jump(player_pos: Vec3, blast: Vec3, splash_radius: f32, sel
 /// (horizontal clamped to the hard cap so the CPMA over-cap bleed carries it)
 /// and detach from the ground. Returns the HP lost.
 pub fn apply_rocket_jump(player: &mut Player, jump: &RocketJump) -> f32 {
-    let lost = player.apply_damage(jump.self_damage);
+    let lost = player.apply_damage_from(jump.self_damage, crate::state::DeathCause::SelfBlast);
     let mut v = player.velocity + jump.impulse;
     let h = Vec2::new(v.x, v.z);
     if h.length() > AIR_SPEED_HARD_CAP {

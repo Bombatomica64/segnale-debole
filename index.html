@@ -29,8 +29,9 @@
       -webkit-user-select: none; -webkit-touch-callout: none; user-select: none;
       -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
     }
+    /* 100dvh tracks iOS Safari's collapsing toolbar (100vh is the fallback). */
     #bevy {
-      width: 100vw; height: 100vh; display: block;
+      width: 100vw; height: 100vh; height: 100dvh; display: block;
       background: var(--ink); outline: none; touch-action: none;
     }
     #boot {
@@ -60,7 +61,9 @@
     }
     /* Audio unlock banner: only while an AudioContext is still suspended. */
     #sound {
-      position: fixed; top: 10px; right: 10px; z-index: 3; display: none;
+      position: fixed; z-index: 3; display: none;
+      top: calc(10px + env(safe-area-inset-top, 0px)); right: calc(10px + env(safe-area-inset-right, 0px));
+      max-width: calc(100vw - 20px); box-sizing: border-box;
       padding: 6px 10px; border-left: 3px solid var(--acid);
       background: rgba(8, 6, 6, .88); color: var(--bone); cursor: pointer;
       font: 600 11px/1.3 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
@@ -74,8 +77,84 @@
       visibility: hidden; pointer-events: none;
       padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     }
+    /* Touch fullscreen toggle (only where the Fullscreen API really works). */
+    #fs {
+      position: fixed; z-index: 3; display: none;
+      top: calc(8px + env(safe-area-inset-top, 0px)); left: calc(8px + env(safe-area-inset-left, 0px));
+      padding: 5px 8px; border: 1px solid rgba(235, 222, 199, .35); border-left: 3px solid var(--acid);
+      background: rgba(8, 6, 6, .72); color: var(--bone); opacity: .72; cursor: pointer;
+      font: 600 10px/1.2 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      letter-spacing: 0.12em; text-transform: uppercase; -webkit-tap-highlight-color: transparent;
+    }
+    #fs:active { opacity: 1; background: var(--acid); color: var(--ink); }
+    @media (pointer: coarse) { html.fs-ok #fs { display: block; } }
+    /* Immediate mobile fullscreen prompt (shown right after boot where supported). */
+    #fs-prompt {
+      position: fixed; inset: 0; z-index: 6; display: none;
+      flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+      padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px));
+      background: rgba(8, 6, 6, .92); color: var(--bone); text-align: center;
+      font: 600 13px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      letter-spacing: 0.14em; text-transform: uppercase;
+    }
+    @media (pointer: coarse) { html.fs-ok.fs-ask #fs-prompt { display: flex; } }
+    #fs-prompt .head { font-size: 16px; color: var(--bone); }
+    #fs-prompt .head b { color: var(--acid); font-weight: 700; }
+    #fs-prompt .sub { font-size: 11px; color: var(--ash); }
+    #fs-prompt .go {
+      margin-top: 4px; padding: 14px 24px; min-height: 48px; cursor: pointer;
+      border: 2px solid var(--acid); background: var(--acid); color: var(--ink);
+      font: 700 13px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: 0.16em;
+    }
+    #fs-prompt .skip {
+      padding: 10px 14px; min-height: 40px; cursor: pointer;
+      border: 1px solid rgba(235, 222, 199, .35); background: transparent; color: var(--ash);
+      font: 600 11px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: 0.14em;
+    }
+    /* Portrait on a phone: recommend landscape, never hard-block it. */
+    #rotate {
+      position: fixed; inset: 0; z-index: 5; display: none;
+      flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+      padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px));
+      background: rgba(8, 6, 6, .94); color: var(--bone); text-align: center;
+      font: 600 13px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      letter-spacing: 0.14em; text-transform: uppercase;
+    }
+    @media (pointer: coarse) and (orientation: portrait) { html:not(.portrait-ok) #rotate { display: flex; } }
+    #rotate .handset {
+      width: 34px; height: 58px; border: 3px solid var(--bone); border-radius: 6px; position: relative;
+      animation: tilt 2.4s infinite ease-in-out;
+    }
+    #rotate .handset::after {
+      content: ""; position: absolute; left: 50%; bottom: 4px; width: 8px; height: 3px; margin-left: -4px; background: var(--acid);
+    }
+    #rotate .head { font-size: 15px; color: var(--bone); }
+    #rotate .head b { color: var(--acid); font-weight: 700; }
+    #rotate .sub { font-size: 11px; color: var(--ash); }
+    #rotate button {
+      margin-top: 6px; padding: 12px 18px; min-height: 44px; cursor: pointer;
+      border: 1px solid var(--bone); border-left: 4px solid var(--red); background: transparent; color: var(--bone);
+      font: 700 12px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: 0.16em;
+    }
+    #rotate button:active { background: var(--bone); color: var(--ink); }
+    .ios-tip { display: none; font-size: 10px; letter-spacing: 0.08em; text-transform: none; color: var(--ash); }
+    html.ios-tip-on .ios-tip { display: block; }
+    /* GPU context lost (driver reset, Firefox WebGL blocklist, tab memory). */
+    #gl-lost {
+      position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 6; display: none;
+      transform: translateX(-50%); width: min(560px, calc(100vw - 24px)); box-sizing: border-box;
+      padding: 10px 14px; border-left: 4px solid var(--red); background: rgba(8, 6, 6, .94); color: var(--bone);
+      font: 600 11px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: 0.1em;
+    }
+    #gl-lost.show { display: block; }
+    #gl-lost b { color: var(--red); }
+    #gl-lost button {
+      margin-top: 8px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--bone); background: transparent; color: var(--bone);
+      font: 700 11px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: 0.14em;
+    }
+    @keyframes tilt { 0%, 30% { transform: rotate(0deg); } 55%, 85% { transform: rotate(-90deg); } 100% { transform: rotate(0deg); } }
     @keyframes rf { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
-    @media (prefers-reduced-motion: reduce) { #boot .bars i { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { #boot .bars i, #rotate .handset { animation: none; } }
   </style>
 </head>
 <body>
@@ -86,6 +165,26 @@
     <div class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="status">Downloading bunker uplink</div>
     <div class="hint">Touch: left thumb moves, right thumb aims &amp; fires. Mouse: click to capture. Or use a controller. Esc / Start / || pauses.</div>
+    <div class="ios-tip">iOS tip: Share &rarr; Add to Home Screen for fullscreen</div>
+  </div>
+  <div id="fs-prompt" role="dialog" aria-label="Enter fullscreen">
+    <div class="head"><b>SEGNALE DEBOLE</b> // FULLSCREEN</div>
+    <div class="sub">1 tap: fullscreen + landscape + audio</div>
+    <button id="fs-go" class="go" type="button">ENTER FULLSCREEN</button>
+    <button id="fs-skip" class="skip" type="button">CONTINUE IN BROWSER</button>
+  </div>
+  <div id="rotate" role="dialog" aria-label="Rotate to landscape">
+    <div class="handset" aria-hidden="true"></div>
+    <div class="head"><b>ROTATE FOR LANDSCAPE</b></div>
+    <div class="sub">// BETTER SIGNAL &amp; CONTROLS</div>
+    <button id="portrait-ok" type="button">PLAY IN PORTRAIT</button>
+    <div class="ios-tip">iOS tip: Share &rarr; Add to Home Screen for fullscreen</div>
+  </div>
+  <button id="fs" type="button" aria-label="Toggle fullscreen">[ ] FULLSCREEN</button>
+  <div id="gl-lost" role="alert">
+    <div><b>SIGNAL LOST // GPU CONTEXT LOST</b></div>
+    <div>The browser dropped the WebGL2 context. Reload to reconnect. On Firefox, check that hardware acceleration is on (Settings &rarr; Performance) and WebGL is not blocked in about:support.</div>
+    <button type="button" id="gl-reload">RELOAD</button>
   </div>
   <div id="sound" role="button" aria-live="polite">Tap, click or press a key to enable sound</div>
   <div id="safe-area-probe" aria-hidden="true"></div>
@@ -105,12 +204,97 @@
         hint.textContent = detail;
       }
 
+      var root = document.documentElement;
+      function storeGet(k) { try { return window.sessionStorage.getItem(k); } catch (e) { return null; } }
+      function storeSet(k, v) { try { window.sessionStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+
+      // Portrait phones: the rotate card hides itself in landscape (CSS);
+      // PLAY IN PORTRAIT dismisses it for the rest of the session.
+      if (storeGet("sd-portrait-ok") === "1") root.classList.add("portrait-ok");
+      document.getElementById("portrait-ok").addEventListener("click", function () {
+        root.classList.add("portrait-ok");
+        storeSet("sd-portrait-ok", "1");
+        canvas.focus();
+      });
+
+      // Fullscreen: standard, WebKit and old Gecko spellings. iPhone Safari
+      // only fullscreens <video>, so it gets an Add to Home Screen tip instead
+      // of a dead button.
+      var fsBtn = document.getElementById("fs");
+      var requestFs = root.requestFullscreen || root.webkitRequestFullscreen || root.mozRequestFullScreen;
+      var exitFs = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen;
+      var fsEnabled = !!requestFs && (document.fullscreenEnabled || document.webkitFullscreenEnabled || document.mozFullScreenEnabled) === true;
+      function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || null; }
+      function syncFs() {
+        var active = !!fsElement();
+        fsBtn.textContent = active ? "EXIT FS" : "[ ] FULLSCREEN";
+        if (active) root.classList.remove("fs-ask");
+      }
+      var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      var standalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+      function enterFullscreen() {
+        try {
+          var p = requestFs.call(root);
+          if (p && p.then) {
+            p.then(function () {
+              // Android Chrome: pin landscape once fullscreen (ignored elsewhere).
+              if (fsElement() && screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {});
+            }, function () {});
+          }
+        } catch (e) { /* refused: keep the button, no crash */ }
+      }
+      if (fsEnabled) {
+        root.classList.add("fs-ok");
+        if (!fsElement() && storeGet("sd-fs-skip") !== "1") root.classList.add("fs-ask");
+        document.getElementById("fs-go").addEventListener("click", function () {
+          root.classList.remove("fs-ask");
+          enterFullscreen();
+          canvas.focus();
+        });
+        document.getElementById("fs-skip").addEventListener("click", function () {
+          root.classList.remove("fs-ask");
+          storeSet("sd-fs-skip", "1");
+          canvas.focus();
+        });
+        fsBtn.addEventListener("click", function () {
+          if (fsElement()) {
+            try { exitFs.call(document); } catch (e) {}
+          } else {
+            enterFullscreen();
+          }
+          canvas.focus();
+        });
+        ["fullscreenchange", "webkitfullscreenchange", "mozfullscreenchange"].forEach(function (ev) {
+          document.addEventListener(ev, syncFs);
+        });
+        syncFs();
+      } else if (isIOS && !standalone) {
+        root.classList.add("ios-tip-on");
+      }
+
       // The renderer needs WebGL2; say so instead of showing a black screen.
-      var probe = document.createElement("canvas");
-      if (!(probe.getContext && probe.getContext("webgl2"))) {
-        fail("NO SIGNAL // WEBGL2 UNAVAILABLE", "Use a current Chrome, Firefox, Edge or Safari with hardware acceleration enabled.");
+      var hasGl2 = false;
+      try {
+        var probe = document.createElement("canvas");
+        var gl = probe.getContext && probe.getContext("webgl2");
+        hasGl2 = !!gl;
+        // Free the probe context right away (Firefox caps live contexts).
+        var lose = gl && gl.getExtension("WEBGL_lose_context");
+        if (lose) lose.loseContext();
+      } catch (e) { hasGl2 = false; }
+      if (!hasGl2) {
+        fail("NO SIGNAL // WEBGL2 UNAVAILABLE", "Use a current Chrome, Firefox, Edge or Safari with hardware acceleration enabled (Firefox: about:support -> WebGL 2).");
         return;
       }
+
+      // GPU context loss: keep the page, say what happened, offer a reload.
+      var glLost = document.getElementById("gl-lost");
+      canvas.addEventListener("webglcontextlost", function (e) {
+        e.preventDefault();
+        glLost.classList.add("show");
+      }, false);
+      canvas.addEventListener("webglcontextrestored", function () { glLost.classList.remove("show"); }, false);
+      document.getElementById("gl-reload").addEventListener("click", function () { location.reload(); });
 
       // Browsers start audio suspended until a user gesture: resume every
       // AudioContext the game creates on any click / key press. A gamepad
@@ -126,7 +310,9 @@
         sound.classList.toggle("show", booted && anySuspended());
       }
       var Native = window.AudioContext || window.webkitAudioContext;
-      if (Native) {
+      // Strict privacy setups can make AudioContext throw or be unsubclassable:
+      // the game must boot (silently) either way.
+      if (Native) try {
         class Tracked extends Native {
           constructor(...args) {
             super(...args);
@@ -156,16 +342,42 @@
             } catch (e) { syncBanner(); }
           });
         };
-        ["pointerdown", "keydown", "touchend"].forEach(function (ev) {
+        // Firefox only counts click / mousedown (not pointerdown) as an
+        // autoplay gesture in some versions: listen to all of them.
+        ["pointerdown", "mousedown", "click", "keydown", "touchend"].forEach(function (ev) {
           window.addEventListener(ev, resume, { capture: true });
         });
         document.addEventListener("visibilitychange", function () {
           if (!document.hidden) { resume(); syncBanner(); }
         });
+      } catch (e) {
+        if (window.console) console.warn("audio unlock tracking disabled:", e);
       }
 
       // Keyboard focus follows the pointer into the game (itch.io iframe).
       canvas.addEventListener("pointerdown", function () { canvas.focus(); });
+      canvas.addEventListener("click", function () { canvas.focus(); });
+
+      // Firefox Quick Find (`/`, `'`) and page scrolling (Space, arrows, Page
+      // keys) must never fire while playing. preventDefault keeps the event
+      // flowing to winit; the game has no HTML text fields, but an editable
+      // target is still left alone.
+      var swallow = { "/": 1, "'": 1, " ": 1, "Spacebar": 1, "ArrowUp": 1, "ArrowDown": 1, "ArrowLeft": 1, "ArrowRight": 1, "PageUp": 1, "PageDown": 1, "Home": 1, "End": 1 };
+      window.addEventListener("keydown", function (e) {
+        var t = e.target;
+        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+        if (t !== canvas && t !== document.body && t !== root) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (swallow[e.key] || e.code === "Slash" || e.code === "Quote") e.preventDefault();
+      }, { capture: true });
+
+      // Pointer lock can be refused (iframe sandbox, too-fast re-request):
+      // the game's own unlock handling pauses; just keep it from surfacing as an error.
+      ["pointerlockerror", "mozpointerlockerror"].forEach(function (ev) {
+        document.addEventListener(ev, function () {
+          if (window.console) console.warn("pointer lock refused - click the game to capture the mouse again");
+        });
+      });
 
       window.addEventListener("error", function (e) {
         // winit uses a thrown exception for control flow on the web; ignore it.

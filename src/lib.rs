@@ -22,6 +22,7 @@ pub mod ui_kit;
 pub mod level;
 pub mod lifecycle;
 pub mod mesh_batch;
+pub mod onboarding;
 pub mod perf;
 pub mod meta;
 pub mod menu_scene;

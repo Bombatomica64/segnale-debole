@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::player::Player;
-use crate::state::{start_run, AppState, PlayerModifiers, RecordedRunTotals, RunMode, RunStats, UpgradeId};
+use crate::state::{start_run, AppState, PlayerModifiers, RecordedRunTotals, RunMode, RunStats, UpgradeId, FINAL_FLOOR};
 use crate::trials::{DailyDate, DailyRecord};
 
 /// Current on-disk profile schema.
@@ -1679,6 +1679,60 @@ impl Plugin for MetaPlugin {
     }
 }
 
+/// Game Over "NEXT UNLOCK" nudge: the most motivating feat still locked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextUnlockHint {
+    pub feat: FeatId,
+    /// `(have, need, unit)` for counted feats; `None` for win conditions.
+    pub progress: Option<(u32, u32, &'static str)>,
+}
+
+impl NextUnlockHint {
+    /// `NEXT UNLOCK: JAMMER HUNTER (3/8 JAMMERS) -> REWARD: JAMMER HIJACK APP`.
+    pub fn line(&self) -> String {
+        let goal = match self.progress {
+            Some((have, need, unit)) => format!("{}/{} {}", have.min(need), need, unit),
+            None => self.feat.requirement().trim_end_matches('.').to_ascii_uppercase(),
+        };
+        format!("NEXT UNLOCK: {} ({goal}) -> REWARD: {}", self.feat.name().to_ascii_uppercase(), self.feat.reward_summary().to_ascii_uppercase())
+    }
+}
+
+/// The locked feat closest to completion (highest `have / need`, ties in
+/// motivation order: Jammer Hunter, Fiend Buster, First Uplink, Signal Scout,
+/// ...), then the first locked win condition. `None` once everything is earned.
+/// `run` covers a just-finished run the profile did not record (debug skip).
+pub fn closest_locked_feat(profile: &PlayerProfile, run: &RunStats) -> Option<NextUnlockHint> {
+    let s = &profile.stats;
+    // Floors cleared on the deepest run (reaching Floor 3 = 2 cleared).
+    let cleared = s.best_floor.max(run.floor).saturating_sub(1).max(run.floors_cleared);
+    let counted: [(FeatId, u32, u32, &'static str); 7] = [
+        (FeatId::JammerHunter, s.total_jammers, JAMMER_HUNTER_TOTAL, "JAMMERS"),
+        (FeatId::FiendBuster, s.total_fiends, FIEND_BUSTER_TOTAL, "FIENDS"),
+        (FeatId::FirstExtraction, cleared.min(1), 1, "EXTRACTIONS"),
+        (FeatId::SignalScout, cleared, 2, "FLOORS CLEARED"),
+        (FeatId::GhostInTheStatic, s.total_blackout_kills, GHOST_STATIC_TOTAL, "BLACKOUT KILLS"),
+        (FeatId::DeadZoneTank, s.total_sos_completed, DEAD_ZONE_TANK_TOTAL, "SOS UPLINKS"),
+        (FeatId::BunkerCleared, cleared, FINAL_FLOOR, "FLOORS CLEARED"),
+    ];
+    let mut best: Option<(f32, NextUnlockHint)> = None;
+    for (feat, have, need, unit) in counted {
+        if profile.has_feat(feat) {
+            continue;
+        }
+        let ratio = have.min(need) as f32 / need.max(1) as f32;
+        if best.as_ref().is_none_or(|(r, _)| ratio > *r) {
+            best = Some((ratio, NextUnlockHint { feat, progress: Some((have, need, unit)) }));
+        }
+    }
+    best.map(|(_, h)| h).or_else(|| {
+        [FeatId::ContractCleared, FeatId::SpeedExtraction, FeatId::AllContractsCleared]
+            .into_iter()
+            .find(|f| !profile.has_feat(*f))
+            .map(|feat| NextUnlockHint { feat, progress: None })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2437,5 +2491,40 @@ mod tests {
         let mut slow = PlayerProfile { time_trial_best_secs: Some(60.0), time_trial_best_splits: vec![1.0, 2.0, 3.0, 60.0], callsign: "OTHER".into(), ..default() };
         slow.merge_from(&PlayerProfile { time_trial_best_secs: Some(70.0), callsign: "ZZ".into(), ..default() });
         assert_eq!((slow.time_trial_best_secs, slow.callsign.as_str()), (Some(60.0), "OTHER"));
+    }
+
+    #[test]
+    fn next_unlock_prefers_partial_progress_and_formats_rewards() {
+        let mut p = PlayerProfile::default();
+        p.stats.best_floor = 1;
+        p.stats.total_jammers = 3;
+        let run = RunStats::default();
+        p.stats.best_floor = 2;
+        assert_eq!(closest_locked_feat(&p, &run).unwrap().line(), "NEXT UNLOCK: FIRST UPLINK (1/1 EXTRACTIONS) -> REWARD: MARS HAZARD YELLOW SKIN + MISSED CALL APP", "qualified but unrecorded");
+        p.unlocked_feats.insert(FeatId::FirstExtraction);
+        assert_eq!(closest_locked_feat(&p, &run).unwrap().line(), "NEXT UNLOCK: SIGNAL SCOUT (1/2 FLOORS CLEARED) -> REWARD: SURVEY OS CHIP + SIGNAL SPOOFER APP");
+        p.unlocked_feats.clear();
+        p.stats.best_floor = 1;
+        // 3/8 jammers beats every untouched feat.
+        let h = closest_locked_feat(&p, &run).unwrap();
+        assert_eq!(h.feat, FeatId::JammerHunter);
+        assert_eq!(h.line(), "NEXT UNLOCK: JAMMER HUNTER (3/8 JAMMERS) -> REWARD: JAMMER HIJACK APP");
+        p.stats.total_fiends = 4;
+        assert_eq!(closest_locked_feat(&p, &run).unwrap().line(), "NEXT UNLOCK: FIEND BUSTER (4/5 FIENDS) -> REWARD: EMERGENCY CALLBACK APP");
+        // Earned feats are skipped; ties keep the motivation order.
+        p.unlocked_feats.extend([FeatId::FiendBuster, FeatId::JammerHunter]);
+        p.stats = LifetimeStats::default();
+        assert_eq!(closest_locked_feat(&p, &RunStats { floor: 2, floors_cleared: 1, ..default() }).unwrap().feat, FeatId::FirstExtraction);
+        assert_eq!(closest_locked_feat(&p, &run).unwrap().feat, FeatId::FirstExtraction, "all-zero ties: first in order");
+        // Counted feats done: the win conditions remain, phrased from the requirement.
+        p.unlocked_feats.extend([FeatId::FirstExtraction, FeatId::SignalScout, FeatId::GhostInTheStatic, FeatId::DeadZoneTank, FeatId::BunkerCleared]);
+        let win = closest_locked_feat(&p, &run).unwrap();
+        assert_eq!(win, NextUnlockHint { feat: FeatId::ContractCleared, progress: None });
+        assert!(win.line().starts_with("NEXT UNLOCK: CARRIER COMPLIANT (WIN A RUN WITH 1+ CARRIER CONTRACT ACTIVE) -> REWARD: "), "{}", win.line());
+        p.unlocked_feats.extend(FeatId::ALL);
+        assert_eq!(closest_locked_feat(&p, &run), None);
+        // Over-count is clamped in the text.
+        let over = NextUnlockHint { feat: FeatId::JammerHunter, progress: Some((11, 8, "JAMMERS")) };
+        assert!(over.line().contains("(8/8 JAMMERS)"));
     }
 }

@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use rand::Rng;
 
 use crate::audio::{SfxEvent, SfxQueue};
-use crate::enemies::{spawn_enemy, spawn_enemy_projectile, spawn_pos_for, spawn_rig, standable, Enemy, EnemyAssets, EnemyKind};
+use crate::enemies::{spawn_enemy, spawn_enemy_projectile, spawn_pos_for, spawn_rig, standable, Enemy, EnemyAssets, EnemyKind, ShotSource};
 use crate::fx::{spawn_burst, spawn_flash_light, spawn_shockwave, BurstColor, FxAssets, HudFeed};
 use crate::level::{Cell, CullableLight, LevelEntity, LevelGrid};
 use crate::physics::has_line_of_sight;
@@ -461,7 +461,8 @@ fn fire_boss_attack(commands: &mut Commands, fx: &FxAssets, e: &Enemy, phase: Bo
             for k in 0..5 {
                 let a = -spread + spread * 0.5 * k as f32;
                 let d = Quat::from_rotation_y(a) * fwd;
-                spawn_enemy_projectile(commands, fx, core + d * 1.6, d * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Fire);
+                let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Fire);
+                commands.entity(shot).insert(ShotSource(e.kind));
             }
         }
         BossAttack::EmpVolley => {
@@ -470,7 +471,8 @@ fn fire_boss_attack(commands: &mut Commands, fx: &FxAssets, e: &Enemy, phase: Bo
             let tilt = fwd.y.clamp(-0.4, 0.2);
             for k in 0..n {
                 let d = (Quat::from_rotation_y(k as f32 * std::f32::consts::TAU / n as f32) * flat + Vec3::Y * tilt).normalize();
-                spawn_enemy_projectile(commands, fx, core + d * 1.6, d * (e.stats.proj_speed + 3.0), e.stats.proj_damage * 0.7, 0.3, BurstColor::Cyan);
+                let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * (e.stats.proj_speed + 3.0), e.stats.proj_damage * 0.7, 0.3, BurstColor::Cyan);
+                commands.entity(shot).insert(ShotSource(e.kind));
             }
         }
     }

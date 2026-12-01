@@ -22,7 +22,7 @@ use crate::player::{Player, PLAYER_EYE_HEIGHT};
 use crate::sculpt;
 use crate::apps::{DecoyHandset, PhoneApps, CALLBACK_SECS, DECOY_LURE_RADIUS, STORE_FORWARD_MAX_PACKETS};
 use crate::signal::{active_jammer_fields_iter, bars_from_strength, compute_signal_at, JammerField, SignalState};
-use crate::state::{GameSet, PlayerModifiers, RunStats};
+use crate::state::{DeathCause, GameSet, PlayerModifiers, RunStats};
 use crate::weapons::{spawn_pickup, PickupAssets, PickupKind};
 
 /// Mobile Dead Zone projected by every living Jammer Fiend.
@@ -913,6 +913,10 @@ pub struct EnemyProjectile {
     pub life: f32,
     pub color: BurstColor,
 }
+
+/// Demon kind that fired an [`EnemyProjectile`] (cause-of-death attribution).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShotSource(pub EnemyKind);
 
 /// Body visual state bits (index into [`EnemyLookMaterials::body`]).
 pub const LOOK_ENRAGED: usize = 1;
@@ -2791,7 +2795,7 @@ pub(crate) fn enemy_ai(
             }
             e.trigger_attack_anim(true);
             let hurt = player.invuln_timer <= 0.0;
-            player.apply_damage(e.stats.melee_damage * if e.enraged { 1.3 } else { 1.0 } * incoming);
+            player.apply_damage_from(e.stats.melee_damage * if e.enraged { 1.3 } else { 1.0 } * incoming, DeathCause::Enemy(e.kind));
             if hurt {
                 sfx.play(SfxEvent::Hurt);
             }
@@ -2817,7 +2821,8 @@ pub(crate) fn enemy_ai(
                             let aim = sniper_lead_aim(eye, p_chest, player.velocity, e.stats.proj_speed);
                             let dir = (aim - eye).normalize_or_zero();
                             let start = eye + dir * (e.stats.radius + 0.4);
-                            spawn_enemy_projectile(&mut commands, &fx, start, dir * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Spark);
+                            let shot = spawn_enemy_projectile(&mut commands, &fx, start, dir * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Spark);
+                            commands.entity(shot).insert(ShotSource(e.kind));
                             spawn_burst(&mut commands, &fx, start, BurstColor::Spark, 6, 4.0, 0.08);
                             e.trigger_attack_anim(false);
                             sfx.play_at(SfxEvent::EnemyFire, start);
@@ -2873,7 +2878,7 @@ pub(crate) fn enemy_ai(
             for &(off, d) in &dirs[..n] {
                 let jitter = Vec3::new(rng.random_range(-0.03..0.03), rng.random_range(-0.02..0.02), rng.random_range(-0.03..0.03));
                 let start = eye + fwd * (e.stats.radius + 0.3) + off;
-                spawn_enemy_projectile(
+                let shot = spawn_enemy_projectile(
                     &mut commands,
                     &fx,
                     start,
@@ -2882,6 +2887,7 @@ pub(crate) fn enemy_ai(
                     e.stats.proj_radius,
                     if caco_purple { BurstColor::Gore } else { color },
                 );
+                commands.entity(shot).insert(ShotSource(e.kind));
             }
             e.trigger_attack_anim(false);
             sfx.play_at(SfxEvent::EnemyFire, eye);
@@ -2930,7 +2936,8 @@ fn fly_move(grid: &LevelGrid, pos: Vec3, step: Vec3, radius: f32) -> Vec3 {
     p
 }
 
-pub fn spawn_enemy_projectile(commands: &mut Commands, fx: &FxAssets, pos: Vec3, vel: Vec3, damage: f32, radius: f32, color: BurstColor) {
+/// Spawn a demon bolt; returns its entity (callers tag it with [`ShotSource`]).
+pub fn spawn_enemy_projectile(commands: &mut Commands, fx: &FxAssets, pos: Vec3, vel: Vec3, damage: f32, radius: f32, color: BurstColor) -> Entity {
     let look = fx.shot_look(color);
     let light = match color {
         BurstColor::Gore => Color::srgb(1.0, 0.2, 0.6),
@@ -2965,6 +2972,7 @@ pub fn spawn_enemy_projectile(commands: &mut Commands, fx: &FxAssets, pos: Vec3,
             ));
         }
     }
+    root.id()
 }
 
 /// Initial orientation of an enemy shot: rail lances point along `vel`.
@@ -3005,14 +3013,14 @@ pub(crate) fn move_enemy_projectiles(
     fx: Res<FxAssets>,
     mut sfx: ResMut<SfxQueue>,
     mut players: Query<(&Transform, &mut Player)>,
-    mut q: Query<(Entity, &mut EnemyProjectile, &mut Transform), Without<Player>>,
+    mut q: Query<(Entity, &mut EnemyProjectile, &mut Transform, Option<&ShotSource>), Without<Player>>,
     (signal, mods, mut decals): (Res<SignalState>, Res<PlayerModifiers>, ResMut<DecalQueue>),
 ) {
     let incoming = incoming_damage_scale(signal.in_dead_zone, &mods);
     let Ok((ptf, mut player)) = players.single_mut() else { return };
     let dt = time.delta_secs().min(1.0 / 20.0);
     let pfeet = ptf.translation;
-    for (e, mut p, mut tf) in &mut q {
+    for (e, mut p, mut tf, source) in &mut q {
         p.life -= dt;
         let step = p.vel * dt;
         let from = tf.translation;
@@ -3024,7 +3032,8 @@ pub(crate) fn move_enemy_projectiles(
         let hit_player = [0.3f32, 0.9, 1.5].iter().any(|h| segment_point_distance(from, clip_to, pfeet + Vec3::Y * *h) < p.radius + PLAYER_RADIUS);
         if hit_player {
             let hurt = player.invuln_timer <= 0.0;
-            player.apply_damage(p.damage * incoming);
+            let cause = source.map_or(DeathCause::Unknown, |s| DeathCause::Enemy(s.0));
+            player.apply_damage_from(p.damage * incoming, cause);
             if hurt {
                 sfx.play(SfxEvent::Hurt);
             }

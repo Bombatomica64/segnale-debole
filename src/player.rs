@@ -27,7 +27,7 @@ use crate::meta::{live_settings, ProfileStore, RunLoadout, StarterChip, UserSett
 use crate::physics::{resolve_player_movement, JUMP_VELOCITY, PLAYER_HEIGHT, PLAYER_RADIUS, PLAYER_STEP_HEIGHT};
 use crate::physics::count_wall_occlusions;
 use crate::signal::{active_jammer_fields_iter, boost_reading, compute_signal_at, hotspot_boost, overclock_move_factor, HotspotField, JammerField, SignalState};
-use crate::state::{AppState, GameSet, PlayerModifiers, RunStats};
+use crate::state::{AppState, DeathCause, GameSet, PlayerModifiers, RunStats};
 
 pub const PLAYER_EYE_HEIGHT: f32 = 1.6;
 /// Base run speed (m/s) before upgrades / 5G Overclock.
@@ -217,6 +217,9 @@ pub struct Player {
     /// Peak-held horizontal speed for Doppler Overdrive (decays at
     /// [`crate::weapons::DOPPLER_LINGER_DECAY`] once the player slows).
     pub doppler_linger: f32,
+    /// Source of the last hit that actually landed (armor or HP lost); the
+    /// Game Over card reads it as the cause of death.
+    pub last_hit: Option<DeathCause>,
 }
 
 impl Default for Player {
@@ -253,6 +256,7 @@ impl Default for Player {
             prev_pos: None,
             stride: 0.0,
             doppler_linger: 0.0,
+            last_hit: None,
         }
     }
 }
@@ -277,6 +281,17 @@ impl Player {
         if absorbed + lost > 0.0 {
             self.since_damage = 0.0;
             self.damage_hits = self.damage_hits.wrapping_add(1);
+        }
+        lost
+    }
+
+    /// [`Self::apply_damage`] that also remembers `cause` whenever the hit
+    /// landed (not swallowed by invulnerability).
+    pub fn apply_damage_from(&mut self, amount: f32, cause: DeathCause) -> f32 {
+        let hits = self.damage_hits;
+        let lost = self.apply_damage(amount);
+        if self.damage_hits != hits {
+            self.last_hit = Some(cause);
         }
         lost
     }
@@ -1229,14 +1244,16 @@ pub fn hazard_damage(signal: Res<SignalState>, mods: Res<PlayerModifiers>, mut p
     let Ok(mut p) = players.single_mut() else { return };
     if p.hazard_timer < 0.0 {
         let scale = if signal.in_dead_zone { mods.dead_zone_damage_mult } else { 1.0 };
-        p.apply_damage(HAZARD_DAMAGE * scale);
+        p.apply_damage_from(HAZARD_DAMAGE * scale, DeathCause::HazardPit);
         p.hazard_timer += HAZARD_TICK;
     }
 }
 
-pub fn check_death(players: Query<&Player>, mut next: ResMut<NextState<AppState>>) {
+pub fn check_death(players: Query<&Player>, signal: Res<SignalState>, mut run: ResMut<RunStats>, mut next: ResMut<NextState<AppState>>) {
     if let Ok(p) = players.single()
         && p.is_dead() {
+            run.death_cause = p.last_hit.unwrap_or_default();
+            run.death_bars = signal.bars;
             next.set(AppState::GameOver);
         }
 }

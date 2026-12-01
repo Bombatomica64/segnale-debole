@@ -16,7 +16,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::enemies::KIND_COUNT;
+use crate::enemies::{EnemyKind, KIND_COUNT};
 use crate::trials::DailyDate;
 
 /// Last floor of a standard run. Clearing it means victory.
@@ -374,6 +374,20 @@ impl RunMode {
     }
 }
 
+/// What dealt the player's last real hit (armor or HP lost): the Game Over
+/// card reads it as the cause of death (see `onboarding::death_cause_tip`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DeathCause {
+    /// Melee strike or projectile of a demon kind.
+    Enemy(EnemyKind),
+    /// Lava trench / hazard floor tick.
+    HazardPit,
+    /// The player's own Signal-Mortar blast (rocket jump self-damage).
+    SelfBlast,
+    #[default]
+    Unknown,
+}
+
 #[derive(Resource, Debug, Clone)]
 pub struct RunStats {
     /// Current floor, `1..=FINAL_FLOOR` (beyond it in Endless Overdrive).
@@ -418,6 +432,10 @@ pub struct RunStats {
     pub enemy_kills: [u32; KIND_COUNT],
     /// Best Bandwidth Style Rank reached this run (Milestone 31 end-card badge).
     pub peak_style_rank: Option<crate::style::StyleRank>,
+    /// What killed the player (set when the run ends in `GameOver`).
+    pub death_cause: DeathCause,
+    /// Signal bars the player had when they died (Dead-Zone tips).
+    pub death_bars: u8,
 }
 
 impl Default for RunStats {
@@ -445,6 +463,8 @@ impl Default for RunStats {
             custom_seed: false,
             enemy_kills: [0; KIND_COUNT],
             peak_style_rank: None,
+            death_cause: DeathCause::Unknown,
+            death_bars: 0,
         }
     }
 }

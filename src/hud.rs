@@ -105,6 +105,9 @@ pub enum MenuAction {
     StartTimeTrial,
     /// Time Trial finish card: instant retry (no level rebuild).
     RetryTimeTrial,
+    /// Game Over `REDEPLOY`: a fresh run with the same loadout (new random
+    /// seed; the same date for a Daily, the same bunker for a custom seed).
+    RetryRun,
     /// Main menu: the 3D Bestiary & Armory viewer.
     OpenCompendium,
     /// Main menu SEED switch: open the inline seed editor / lock the code.
@@ -145,7 +148,7 @@ pub struct MenuButton;
 /// - `Paused`: ESC / ENTER resume, R restart, L loadout, M main menu
 /// - `Loadout`: ENTER deploy, ESC back, C contracts & feats
 /// - `ContractsFeats`: ENTER deploy, ESC back, L loadout
-/// - `GameOver` / `Victory`: ENTER main menu, L loadout
+/// - `GameOver` / `Victory`: ENTER main menu, L loadout (+ R redeploy on `GameOver`)
 /// - `Settings`: ESC back
 ///
 /// The `O` (settings) and `E` (endless) hotkeys live in [`menu_hotkey_action`].
@@ -167,6 +170,7 @@ pub fn menu_key_action(state: AppState, enter: bool, esc: bool, l: bool, c: bool
         // the end cards like controller `B` (Time Trial finish included).
         AppState::GameOver | AppState::Victory if enter || esc => Some(BackToMenu),
         AppState::GameOver | AppState::Victory if l => Some(OpenLoadout),
+        AppState::GameOver if r => Some(RetryRun),
         AppState::Settings if esc => Some(CloseSettings),
         _ => None,
     }
@@ -229,10 +233,14 @@ pub fn pad_menu_action(state: AppState, start: bool, back: bool) -> Option<MenuA
     }
 }
 
-/// Controller `X` retries from the Time Trial finish card (`Victory` in
-/// [`RunMode::TimeTrial`]), mirroring keyboard `R`.
+/// Controller `X` retries, mirroring keyboard `R`: the Time Trial finish card
+/// (`Victory` in [`RunMode::TimeTrial`]) and `REDEPLOY` on `GameOver`.
 pub fn pad_retry_action(state: AppState, mode: RunMode, x: bool) -> Option<MenuAction> {
-    (x && state == AppState::Victory && mode == RunMode::TimeTrial).then_some(MenuAction::RetryTimeTrial)
+    match state {
+        AppState::Victory if x && mode == RunMode::TimeTrial => Some(MenuAction::RetryTimeTrial),
+        AppState::GameOver if x => Some(MenuAction::RetryRun),
+        _ => None,
+    }
 }
 
 /// Controller variant of a `LABEL  [KEY]` switch on `state`: the keyboard
@@ -248,7 +256,7 @@ pub fn pad_prompt(state: AppState, label: &str, action: MenuAction) -> String {
             Some("B")
         }
         MenuAction::CloseSettings | MenuAction::CloseControls => Some("B"),
-        MenuAction::RetryTimeTrial => Some("X"),
+        MenuAction::RetryTimeTrial | MenuAction::RetryRun => Some("X"),
         _ => None,
     };
     match tag {
@@ -287,8 +295,9 @@ impl DevTools {
 
 /// Reference layout every screen is designed for (logical px).
 pub const UI_REFERENCE: (f32, f32) = (1280.0, 720.0);
-/// Smallest UI scale (a 640x360 window).
-pub const UI_SCALE_MIN: f32 = 0.5;
+/// Smallest UI scale: low enough that a 390 px-wide portrait phone
+/// (390 / 1280 = 0.305) fits the whole 1280 px menu width without clipping.
+pub const UI_SCALE_MIN: f32 = 0.28;
 
 /// Responsive UI scale for a `w x h` logical window: below the 1280x720
 /// reference the whole UI shrinks uniformly so every screen keeps its 720p
@@ -327,6 +336,8 @@ impl Plugin for HudPlugin {
             .add_plugins(crate::menu_scene::MenuScenePlugin)
             // Milestone 37: the on-screen touch HUD (drawing; `touch.rs` routes).
             .add_plugins(crate::touch_hud::TouchHudPlugin)
+            // First-encounter callouts + first-run Field Briefing.
+            .add_plugins(crate::onboarding::OnboardingPlugin)
             .init_resource::<UiSfxGate>()
             .init_resource::<InputMode>()
             .add_systems(Startup, init_style_emblem)
@@ -727,6 +738,18 @@ fn spawn_controls_overlay(commands: &mut Commands, root: Entity, state: AppState
                 commands.spawn((ChildOf(bind), Node { margin: UiRect::left(Val::Px(3.0)), ..default() }, children![text(*what, 13.0, BONE_TEXT.with_alpha(0.78))]));
             }
         }
+    }
+    // The first-run Field Briefing, always one `H` away.
+    let brief = commands
+        .spawn((
+            ChildOf(manual),
+            Node { margin: UiRect::top(Val::Px(8.0)), padding: UiRect::horizontal(Val::Px(9.0)), column_gap: Val::Px(14.0), align_items: AlignItems::FlexStart, ..default() },
+        ))
+        .id();
+    commands.spawn((ChildOf(brief), Node { width: Val::Px(56.0), flex_shrink: 0.0, ..default() }, children![text("BRIEF", 12.0, HAZARD_YELLOW)]));
+    let rules = commands.spawn((ChildOf(brief), Node { max_width: Val::Px(760.0), flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(16.0), row_gap: Val::Px(4.0), ..default() })).id();
+    for rule in crate::onboarding::BRIEFING_RULES {
+        commands.spawn((ChildOf(rules), text(rule, 13.0, ACID_GREEN.with_alpha(0.85))));
     }
     let foot = commands.spawn((ChildOf(manual), Node { width: Val::Percent(100.0), margin: UiRect { top: Val::Px(6.0), bottom: Val::Px(6.0), ..default() }, justify_content: JustifyContent::Center, ..default() })).id();
     commands.spawn((ChildOf(foot), prompt_button(state, CONTROLS_CLOSE, MenuAction::CloseControls, 14.0, ButtonStyle::ScrapSteel), DefaultFocus));
@@ -1337,7 +1360,24 @@ struct EndLook {
     link: &'static str,
     /// Color of the installed-apps line.
     apps: Color,
-    buttons: [(&'static str, MenuAction, ButtonStyle); 2],
+    buttons: &'static [(&'static str, MenuAction, ButtonStyle)],
+}
+
+/// Game Over `REDEPLOY` hero switch (keyboard `R`, controller `X`).
+pub const REDEPLOY_BUTTON: &str = "REDEPLOY  [R]";
+
+/// Per-card extras below the title: the cause-of-death diagnosis (replaces
+/// the flavor line) and the NEXT UNLOCK nudge (shown when the run unlocked nothing).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EndExtras {
+    pub diagnosis: Option<(&'static str, &'static str)>,
+    pub next_unlock: Option<String>,
+}
+
+/// Game Over extras for a finished run (profile already folded in).
+pub fn game_over_extras(run: &RunStats, profile: &crate::meta::PlayerProfile) -> EndExtras {
+    let next_unlock = (run.mode != RunMode::TimeTrial).then(|| crate::meta::closest_locked_feat(profile, run)).flatten().map(|h| h.line());
+    EndExtras { diagnosis: Some(crate::onboarding::death_cause_tip(run.death_cause, run.death_bars)), next_unlock }
 }
 
 /// NO SERVICE: bleak crimson dead-zone static under danger tape. No green.
@@ -1356,7 +1396,11 @@ fn no_service_look() -> EndLook {
         tape: Tape::Danger,
         link: "RF-LINK: DEAD",
         apps: ASH_DIM.mix(&BONE_TEXT, 0.35),
-        buttons: [("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::DangerRed), ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::HazardAmber)],
+        buttons: &[
+            (REDEPLOY_BUTTON, MenuAction::RetryRun, ButtonStyle::HeroAcid),
+            ("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::DangerRed),
+            ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::HazardAmber),
+        ],
     }
 }
 
@@ -1376,7 +1420,7 @@ fn full_signal_look() -> EndLook {
         tape: Tape::Signal,
         link: "RF-LINK: LOCKED",
         apps: ACID_GREEN,
-        buttons: [("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::HeroAcid), ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::HazardAmber)],
+        buttons: &[("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::HeroAcid), ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::HazardAmber)],
     }
 }
 
@@ -1389,6 +1433,7 @@ fn spawn_end_screen(
     state: AppState,
     look: EndLook,
     endless_cta: bool,
+    extras: &EndExtras,
     run: &RunStats,
     loadout: &RunLoadout,
     (store, seed, lb, mode): (&ProfileStore, &CustomSeedState, &LeaderboardState, InputMode),
@@ -1397,7 +1442,8 @@ fn spawn_end_screen(
     // Victory stacks the Endless switch + its subtitle under a full unlock
     // crate: it runs a tighter title and button row so the stack clears both
     // tape rails at 720p.
-    let compact = endless_cta;
+    // The Game Over diagnosis plate costs a row too.
+    let compact = endless_cta || extras.diagnosis.is_some();
     // The floor-splits line (+ Daily badge) costs a readout row: tighten the
     // title so the stack still clears both tape rails at 720p.
     let show_splits = split_timer_visible(&store.profile.settings, run.mode);
@@ -1435,7 +1481,35 @@ fn spawn_end_screen(
     };
     stencil_title_layers(commands, band, look.title, title_font, look.title_color, look.title_color, &[(8.0, Color::BLACK), (4.0, look.title_slab)]);
 
-    commands.spawn((ChildOf(root), text(look.flavor, if show_splits { 17.0 } else { 19.0 }, BONE_TEXT)));
+    match extras.diagnosis {
+        // What killed you + how to beat it, in place of the flavor line.
+        Some((headline, tip)) => {
+            let plate = commands
+                .spawn((
+                    ChildOf(root),
+                    Node {
+                        max_width: Val::Px(1000.0),
+                        min_width: Val::Px(END_PANEL_MIN_WIDTH),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: Val::Px(2.0),
+                        padding: UiRect::axes(Val::Px(18.0), Val::Px(5.0)),
+                        border: plate_rect((4.0, 1.0, 1.0, 1.0)),
+                        ..default()
+                    },
+                    BorderColor { left: HAZARD_YELLOW, ..inset_border() },
+                    BackgroundColor(Color::srgba(0.12, 0.02, 0.01, 0.82)),
+                ))
+                .id();
+            let head = commands.spawn((ChildOf(plate), Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default() })).id();
+            commands.spawn((ChildOf(head), stamped_tag("DIAGNOSIS", HAZARD_YELLOW, INK_BLACK, 11.0)));
+            commands.spawn((ChildOf(head), text(headline, 19.0, look.accent)));
+            commands.spawn((ChildOf(plate), text(tip, 15.0, BONE_TEXT)));
+        }
+        None => {
+            commands.spawn((ChildOf(root), text(look.flavor, if show_splits { 17.0 } else { 19.0 }, BONE_TEXT)));
+        }
+    }
     let readout = commands
         .spawn((
             ChildOf(root),
@@ -1491,6 +1565,11 @@ fn spawn_end_screen(
     commands.entity(panel).insert((MetaBox::UnlockPanel, hard_shadow(6.0)));
     if let Some(reason) = &summary.skipped_reason {
         commands.spawn((ChildOf(panel), text(reason.clone(), 15.0, HAZARD_YELLOW)));
+    } else if summary.is_empty()
+        && let Some(next) = &extras.next_unlock
+    {
+        // Nothing unlocked: point at the closest feat instead of a shrug.
+        commands.spawn((ChildOf(panel), Node { margin: UiRect::vertical(Val::Px(4.0)), ..default() }, children![text(next.clone(), 15.0, COLOR_GOLD)]));
     } else if summary.is_empty() {
         commands.spawn((ChildOf(panel), Node { margin: UiRect::vertical(Val::Px(4.0)), ..default() }, children![text(NO_UNLOCKS_LINE, 15.0, ASH_DIM)]));
     } else {
@@ -1592,7 +1671,8 @@ fn spawn_game_over(
     lb: Res<LeaderboardState>,
     tex: Option<Res<UiKitTextures>>,
 ) {
-    spawn_end_screen(&mut commands, AppState::GameOver, no_service_look(), false, &run, &loadout, (&store, &seed, &lb, *mode), tex.as_deref());
+    let extras = game_over_extras(&run, &store.profile);
+    spawn_end_screen(&mut commands, AppState::GameOver, no_service_look(), false, &extras, &run, &loadout, (&store, &seed, &lb, *mode), tex.as_deref());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1611,7 +1691,7 @@ fn spawn_victory(
         spawn_trial_finish(&mut commands, &run, &trial, (&store, &lb), tex.as_deref());
         return;
     }
-    spawn_end_screen(&mut commands, AppState::Victory, full_signal_look(), true, &run, &loadout, (&store, &seed, &lb, *mode), tex.as_deref());
+    spawn_end_screen(&mut commands, AppState::Victory, full_signal_look(), true, &EndExtras::default(), &run, &loadout, (&store, &seed, &lb, *mode), tex.as_deref());
 }
 
 /// Time Trial finish card: final time, PB delta / NEW PB, movement telemetry,
@@ -1919,7 +1999,15 @@ fn perform(
             trial.reset_requested = true;
             next.set(AppState::Playing);
         }
-        MenuAction::RestartRun => {
+        MenuAction::RetryRun if run.mode == RunMode::TimeTrial => {
+            // A death on the course: rebuild it and the runner from scratch.
+            for e in players.iter() {
+                commands.entity(e).despawn();
+            }
+            commands.remove_resource::<crate::level::LevelGrid>();
+            start_time_trial(run, mods, loadout, trial, next, store.profile.build_loadout().skin);
+        }
+        MenuAction::RestartRun | MenuAction::RetryRun => {
             finalize_endless(run, loadout, store);
             for e in players.iter() {
                 commands.entity(e).despawn();
@@ -2980,12 +3068,14 @@ enum DeckPart {
 
 /// Touch-mode deck placement `(left, bottom)` in UI px for a UI of `ui`
 /// size: docked left of the bottom-center vitals when that fits inside the
-/// gutter, else (narrow / portrait) at the left gutter raised to `raise_to`
+/// gutter on a landscape UI, else (narrow / portrait) at the left gutter raised to `raise_to`
 /// (UI px from the bottom: above the stick column), never at a negative x
 /// and never over the vitals.
 pub fn touch_deck_place(ui: Vec2, raise_to: f32) -> (f32, f32) {
     let docked = ui.x * 0.5 - VITALS_WIDTH * 0.5 - TOUCH_DECK_GAP - TOUCH_DECK_WIDTH;
-    if docked >= HUD_GUTTER {
+    // Portrait always raises: at the low UI floor a phone's UI is 1280 px
+    // wide, but the stick column still owns the bottom-left corner.
+    if docked >= HUD_GUTTER && ui.x >= ui.y {
         (docked, HUD_BOTTOM)
     } else {
         let clear_vitals = HUD_BOTTOM + VITALS_HEIGHT + BHOP_TAG_HEIGHT + TOUCH_DECK_GAP;
@@ -4804,6 +4894,14 @@ mod tests {
         assert_eq!(ui_scale_for(1024.0, 640.0), 0.8);
         assert!((ui_scale_for(1280.0, 600.0) - 600.0 / 720.0).abs() < 1e-6, "height-bound");
         assert_eq!(ui_scale_for(200.0, 100.0), UI_SCALE_MIN);
+        // Portrait iPhone (390x664 visible): width-bound at 390/1280, above the
+        // floor, so the 1280 px menu width fits without clipping either side.
+        let s = ui_scale_for(390.0, 664.0);
+        assert!((s - 390.0 / 1280.0).abs() < 1e-6 && s > UI_SCALE_MIN, "{s}");
+        assert!(UI_REFERENCE.0 * s <= 390.0 + 0.01);
+        for (w, h) in [(375.0, 667.0), (360.0, 740.0), (390.0, 844.0), (430.0, 932.0)] {
+            assert!(UI_REFERENCE.0 * ui_scale_for(w, h) <= w + 0.01, "{w}x{h} portrait clips");
+        }
         assert_eq!(ui_scale_for(f32::NAN, 540.0), 1.0);
         assert_eq!(ui_scale_for(0.0, 0.0), 1.0);
     }
@@ -4836,6 +4934,13 @@ mod tests {
         assert_eq!(pad_retry_action(AppState::Victory, RunMode::TimeTrial, true), Some(RetryTimeTrial));
         assert_eq!(pad_retry_action(AppState::Victory, RunMode::Standard, true), None);
         assert_eq!(pad_retry_action(AppState::Victory, RunMode::TimeTrial, false), None);
+        // Game Over REDEPLOY: X on the pad, R on the keyboard, any run mode.
+        for m in [RunMode::Standard, RunMode::TimeTrial, RunMode::Daily(DailyDate::EPOCH)] {
+            assert_eq!(pad_retry_action(AppState::GameOver, m, true), Some(RetryRun));
+            assert_eq!(pad_retry_action(AppState::GameOver, m, false), None);
+        }
+        assert_eq!(pad_retry_action(AppState::Paused, RunMode::Standard, true), None, "X in pause is never a retry");
+        assert_eq!(pad_prompt(AppState::GameOver, REDEPLOY_BUTTON, RetryRun), "REDEPLOY  [X]");
         // HUD prompts.
         assert_eq!(sos_prompt(InputMode::KeyboardMouse), "PRESS [E] TO TRIGGER SOS UPLINK");
         assert_eq!(sos_prompt(InputMode::Gamepad), "PRESS [X] TO TRIGGER SOS UPLINK");
@@ -4921,6 +5026,9 @@ mod tests {
         assert_eq!(k(AppState::ContractsFeats, false, false, true, false), Some(OpenLoadout));
         assert_eq!(k(AppState::ContractsFeats, false, true, false, false), Some(BackToMenu));
         assert_eq!(k(AppState::GameOver, true, false, false, false), Some(BackToMenu));
+        assert_eq!(menu_key_action(AppState::GameOver, false, false, false, false, true, false), Some(RetryRun));
+        assert_eq!(menu_key_action(AppState::Victory, false, false, false, false, true, false), None, "R on Victory is the Time Trial retry only");
+        assert_eq!(menu_key_action(AppState::GameOver, true, false, false, false, true, false), Some(BackToMenu), "ENTER wins a chord");
         assert_eq!(k(AppState::Victory, false, false, true, false), Some(OpenLoadout));
         assert_eq!(k(AppState::Victory, false, false, false, true), None);
         assert_eq!(k(AppState::Playing, true, true, true, true), None);
@@ -4953,14 +5061,24 @@ mod tests {
         for c in [live.title_color, live.accent, live.backdrop, live.bg, live.title_slab, live.band.0, live.band.1] {
             assert!(red_over_green(c) < 0.0, "FULL SIGNAL carries no red: {c:?}");
         }
-        // Only the win gets the lit hero switch; the loss stays unlit.
+        // Both lead with a lit hero switch: MAIN MENU on a win, REDEPLOY on a loss.
         assert_eq!(live.buttons[0].2, ButtonStyle::HeroAcid);
-        assert!(dead.buttons.iter().all(|b| !matches!(b.2, ButtonStyle::HeroAcid | ButtonStyle::PrimaryAcid)));
-        // Same actions on both: ENTER -> menu, L -> loadout.
+        assert_eq!((dead.buttons[0].0, dead.buttons[0].1, dead.buttons[0].2), (REDEPLOY_BUTTON, MenuAction::RetryRun, ButtonStyle::HeroAcid));
+        assert_eq!(dead.buttons.iter().filter(|b| b.2 == ButtonStyle::HeroAcid).count(), 1, "one call to action");
+        // Same exits on both: ENTER -> menu, L -> loadout.
+        let actions = |look: &EndLook| look.buttons.iter().map(|b| b.1).filter(|a| *a != MenuAction::RetryRun).collect::<Vec<_>>();
         for look in [&dead, &live] {
-            assert_eq!(look.buttons.map(|b| b.1), [MenuAction::BackToMenu, MenuAction::OpenLoadout]);
+            assert_eq!(actions(look), [MenuAction::BackToMenu, MenuAction::OpenLoadout]);
         }
         assert_ne!(dead.link, live.link);
+        // Game Over extras: diagnosis from the recorded cause + a NEXT UNLOCK line.
+        let run = RunStats { death_cause: crate::state::DeathCause::Enemy(crate::enemies::EnemyKind::PhaseStalker), ..default() };
+        let fresh = crate::meta::PlayerProfile::default();
+        let extras = game_over_extras(&run, &fresh);
+        assert_eq!(extras.diagnosis.map(|d| d.0), Some("DOWNED BY PHASE STALKER"));
+        assert!(extras.next_unlock.as_deref().is_some_and(|l| l.starts_with("NEXT UNLOCK: ")), "{extras:?}");
+        let trial = RunStats { mode: RunMode::TimeTrial, ..default() };
+        assert_eq!(game_over_extras(&trial, &fresh).next_unlock, None, "time trials earn no feats");
     }
 
     #[test]
@@ -5336,8 +5454,8 @@ mod tests {
             assert!(UI_REFERENCE.1 * s <= h + 0.5 && UI_REFERENCE.0 * s <= w + 0.5, "{w}x{h} overflows at {s}");
         }
         // Touch mode docks the compact deck left of the vitals, clear of the
-        // right half; a portrait phone (390x844 at the 0.5 UI floor) raises
-        // it to the left gutter instead of pushing it off-screen.
+        // right half; a portrait phone (390x844, width-bound UI scale) raises
+        // it to the left gutter above the stick column.
         for (vp, raise) in [(Vec2::new(915.0, 412.0), 300.0), (Vec2::new(844.0, 390.0), 300.0), (Vec2::new(390.0, 844.0), 420.0), (Vec2::new(320.0, 640.0), 380.0)] {
             let k = ui_scale_for(vp.x, vp.y);
             let ui = vp / k;
