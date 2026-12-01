@@ -2774,7 +2774,7 @@ enum HudBox {
     /// Reserve gauge fill of a slot badge.
     SlotFill(u8),
     OverclockPill,
-    /// Lit while Doppler Overdrive is active (20+ m/s).
+    /// Lit while Doppler Overdrive gives a meaningful bonus (lingered speed, ramp >= 25%).
     DopplerPill,
 }
 
@@ -4270,7 +4270,6 @@ fn update_hud_boxes(
     let (cur, max) = ammo(p, ws.current);
     let lit = lit_pips(p.ammo_shells, p.max_shells, SHELL_PIPS);
     let rocket_lit = lit_pips(p.ammo_rockets, p.max_rockets, ROCKET_PIPS);
-    let speed = Vec2::new(p.velocity.x, p.velocity.z).length();
     let stamina = stamina_fill(p.dash_cooldown, DASH_COOLDOWN * mods.dash_cooldown_mult);
     let vel_lit = speed_segments(gauge.speed);
     let tier_color = gauge.color();
@@ -4412,7 +4411,7 @@ fn update_hud_boxes(
                 set_bg(&mut bg, weapon_accent(w).with_alpha(if ws.current == w { 1.0 } else { 0.5 }));
             }
             HudBox::OverclockPill => set_display(&mut node, overclock_active(signal.bars, mods.overclock_bonus)),
-            HudBox::DopplerPill => set_display(&mut node, doppler_active(speed, &mods)),
+            HudBox::DopplerPill => set_display(&mut node, doppler_active(p.doppler_speed(), &mods)),
         }
     }
 }

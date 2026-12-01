@@ -86,22 +86,60 @@ pub const BARREL_SELF_DAMAGE_FRAC: f32 = 0.15;
 pub const BARREL_JUMP_MULT: f32 = 1.15;
 
 // --- Doppler Overdrive ---------------------------------------------------------
-/// Horizontal speed (m/s) above which Doppler Overdrive kicks in.
-pub const DOPPLER_SPEED_THRESHOLD: f32 = 20.0;
+/// Horizontal speed (m/s) where Doppler Overdrive starts ramping in (just
+/// above the 11 m/s base run speed).
+pub const DOPPLER_SPEED_MIN: f32 = 12.0;
+/// Horizontal speed (m/s) at which Doppler Overdrive gives its full bonus.
+pub const DOPPLER_SPEED_FULL: f32 = 22.0;
+/// Ramp factor from which the HUD `DOPPLER` pill lights (a meaningful bonus).
+pub const DOPPLER_PILL_MIN_FACTOR: f32 = 0.25;
+/// Decay (m/s per s) of the lingered Doppler speed once the player slows: a
+/// corner turn or landing from full speed keeps most of the bonus for ~0.5 s.
+pub const DOPPLER_LINGER_DECAY: f32 = 14.0;
 
-/// Whether Doppler Overdrive is live at this horizontal speed.
+/// Doppler Overdrive ramp `0..=1`: linear from [`DOPPLER_SPEED_MIN`] to
+/// [`DOPPLER_SPEED_FULL`].
+pub fn doppler_factor(speed: f32) -> f32 {
+    ((speed - DOPPLER_SPEED_MIN) / (DOPPLER_SPEED_FULL - DOPPLER_SPEED_MIN)).clamp(0.0, 1.0)
+}
+
+/// Peak-hold of the Doppler speed: follows any rise instantly, then bleeds
+/// at [`DOPPLER_LINGER_DECAY`] so momentary slow-downs don't drop the bonus.
+pub fn linger_doppler_speed(lingered: f32, speed: f32, dt: f32) -> f32 {
+    speed.max(lingered - DOPPLER_LINGER_DECAY * dt).max(0.0)
+}
+
+/// Whether Doppler Overdrive gives a meaningful bonus at this (lingered)
+/// horizontal speed (HUD pill).
 pub fn doppler_active(speed: f32, mods: &PlayerModifiers) -> bool {
-    mods.doppler_damage_bonus > 0.0 && speed >= DOPPLER_SPEED_THRESHOLD
+    mods.doppler_damage_bonus > 0.0 && doppler_factor(speed) >= DOPPLER_PILL_MIN_FACTOR
 }
 
-/// Weapon damage multiplier from Doppler Overdrive (1.0 when inactive).
+/// Weapon damage multiplier from Doppler Overdrive (1.0 below the ramp).
 pub fn doppler_damage_mult(speed: f32, mods: &PlayerModifiers) -> f32 {
-    if doppler_active(speed, mods) { 1.0 + mods.doppler_damage_bonus } else { 1.0 }
+    1.0 + mods.doppler_damage_bonus * doppler_factor(speed)
 }
 
-/// Shotgun spread multiplier from Doppler Overdrive (1.0 when inactive).
+/// Shotgun spread multiplier from Doppler Overdrive (1.0 below the ramp).
 pub fn doppler_spread_mult(speed: f32, mods: &PlayerModifiers) -> f32 {
-    if doppler_active(speed, mods) { mods.doppler_spread_mult } else { 1.0 }
+    1.0 + (mods.doppler_spread_mult - 1.0) * doppler_factor(speed)
+}
+
+// --- Unconditional damage scaling --------------------------------------------
+/// Floor calibration: +10% weapon damage per floor reached past Floor 1...
+pub const FLOOR_DAMAGE_STEP: f32 = 0.10;
+/// ...for at most this many floors (Floor 5 = x1.4, Floor 10+ = x1.9).
+pub const FLOOR_DAMAGE_MAX_STEPS: u32 = 9;
+
+/// Automatic per-floor weapon calibration (x1.0 on Floor 1).
+pub fn floor_damage_mult(floor: u32) -> f32 {
+    1.0 + FLOOR_DAMAGE_STEP * (floor.max(1) - 1).min(FLOOR_DAMAGE_MAX_STEPS) as f32
+}
+
+/// Total weapon damage multiplier of a shot: unconditional upgrades x floor
+/// calibration x Doppler Overdrive at the shot's (lingered) speed.
+pub fn weapon_damage_mult(speed: f32, floor: u32, mods: &PlayerModifiers) -> f32 {
+    mods.damage_mult * floor_damage_mult(floor) * doppler_damage_mult(speed, mods)
 }
 
 /// Weapons, apps and projectiles that deal damage; deaths run after this set.
@@ -2451,7 +2489,12 @@ fn fire_weapons(
         Query<(&mut BossPylon, &GlobalTransform)>,
     ),
     mut bot: Option<ResMut<BotControl>>,
-    (mut scratch, pad, mut prop_hits): (Local<FireScratch>, Option<Res<crate::gamepad::GamepadInput>>, ResMut<crate::props::PropHits>),
+    (mut scratch, pad, mut prop_hits, run): (
+        Local<FireScratch>,
+        Option<Res<crate::gamepad::GamepadInput>>,
+        ResMut<crate::props::PropHits>,
+        Option<Res<RunStats>>,
+    ),
 ) {
     let dt = time.delta_secs();
     let Ok((mut player, body)) = players.single_mut() else { return };
@@ -2545,9 +2588,10 @@ fn fire_weapons(
     let fwd = rot * Vec3::NEG_Z;
     // On the drawn barrel tip's view ray (see `muzzle_offset`).
     let muzzle = origin + rot * muzzle_offset(ws.current);
-    // Doppler Overdrive: speed at the moment of the shot sets the bonus.
-    let speed = Vec2::new(player.velocity.x, player.velocity.z).length();
-    let dmult = doppler_damage_mult(speed, &mods);
+    // Doppler Overdrive: the (briefly lingered) speed at the moment of the
+    // shot sets the bonus; upgrades + floor calibration scale every weapon.
+    let speed = player.doppler_speed();
+    let dmult = weapon_damage_mult(speed, run.as_ref().map_or(1, |r| r.floor), &mods);
 
     // Snapshot lightweight targets for ray tests (reused buffers).
     let FireScratch { targets: refs, jammers: jam_list, barrels: bar_list, enemy_dmg, enemy_kb, jam_dmg, bar_dmg, pylons: pyl_list, pyl_dmg } = &mut *scratch;
@@ -3519,24 +3563,98 @@ mod tests {
     }
 
     #[test]
-    fn doppler_overdrive_scales_above_twenty_mps_only() {
+    fn doppler_overdrive_ramps_in_progressively() {
         let none = PlayerModifiers::default();
         assert!(!doppler_active(40.0, &none));
         assert_eq!(doppler_damage_mult(40.0, &none), 1.0);
         assert_eq!(doppler_spread_mult(40.0, &none), 1.0);
         let m = PlayerModifiers { doppler_damage_bonus: 0.30, doppler_spread_mult: 0.80, ..default() };
-        assert!(!doppler_active(19.9, &m));
-        assert_eq!(doppler_damage_mult(19.9, &m), 1.0);
-        assert_eq!(doppler_spread_mult(19.9, &m), 1.0);
-        assert!(doppler_active(DOPPLER_SPEED_THRESHOLD, &m));
-        assert!((doppler_damage_mult(25.0, &m) - 1.30).abs() < 1e-6);
-        assert!((doppler_spread_mult(25.0, &m) - 0.80).abs() < 1e-6);
+        // Base run speed (11 m/s) and below: nothing.
+        for s in [0.0, crate::player::MOVE_SPEED, DOPPLER_SPEED_MIN] {
+            assert!(!doppler_active(s, &m));
+            assert_eq!(doppler_damage_mult(s, &m), 1.0);
+            assert_eq!(doppler_spread_mult(s, &m), 1.0);
+        }
+        assert!(DOPPLER_SPEED_MIN > crate::player::MOVE_SPEED && DOPPLER_SPEED_FULL > DOPPLER_SPEED_MIN);
+        // Linear ramp: halfway = half the bonus, no cliff anywhere.
+        let mid = (DOPPLER_SPEED_MIN + DOPPLER_SPEED_FULL) * 0.5;
+        assert!((doppler_factor(mid) - 0.5).abs() < 1e-6);
+        assert!((doppler_damage_mult(mid, &m) - 1.15).abs() < 1e-6);
+        assert!((doppler_spread_mult(mid, &m) - 0.90).abs() < 1e-6);
+        let mut prev = 1.0;
+        for k in 0..=300 {
+            let d = doppler_damage_mult(k as f32 * 0.1, &m);
+            assert!(d >= prev && d - prev < 0.01, "step at {} m/s: {prev} -> {d}", k as f32 * 0.1);
+            prev = d;
+        }
+        // The pill lights once the bonus is meaningful (>= 25% of it).
+        let pill = DOPPLER_SPEED_MIN + (DOPPLER_SPEED_FULL - DOPPLER_SPEED_MIN) * DOPPLER_PILL_MIN_FACTOR;
+        assert!(!doppler_active(pill - 0.1, &m) && doppler_active(pill, &m));
+        // Full bonus from DOPPLER_SPEED_FULL up, clamped.
+        for s in [DOPPLER_SPEED_FULL, 25.0, 60.0] {
+            assert!((doppler_damage_mult(s, &m) - 1.30).abs() < 1e-6);
+            assert!((doppler_spread_mult(s, &m) - 0.80).abs() < 1e-6);
+        }
         // Captured into projectiles at fire time.
         let bolt = PlayerProjectile::plasma(Vec3::X, doppler_damage_mult(25.0, &m));
         assert!((bolt.damage * bolt.damage_mult - PLASMA_DAMAGE * 1.3).abs() < 1e-4);
         let rocket = PlayerProjectile::rocket(Vec3::X, doppler_damage_mult(25.0, &m));
         assert_eq!(rocket.kind, ProjectileKind::Rocket);
         assert!((rocket.damage * rocket.damage_mult - ROCKET_DIRECT_DAMAGE * 1.3).abs() < 1e-3);
+    }
+
+    #[test]
+    fn doppler_speed_lingers_briefly_after_slowing() {
+        let dt = 1.0 / 60.0;
+        // Rises instantly.
+        assert_eq!(linger_doppler_speed(5.0, 24.0, dt), 24.0);
+        // A hard corner from full speed to walking pace keeps most of the
+        // bonus for a quarter second and fades out within ~0.75 s.
+        let m = PlayerModifiers { doppler_damage_bonus: 0.30, doppler_spread_mult: 0.80, ..default() };
+        let mut s = DOPPLER_SPEED_FULL;
+        let mut t = 0.0;
+        while t < 0.25 {
+            s = linger_doppler_speed(s, crate::player::MOVE_SPEED, dt);
+            t += dt;
+        }
+        assert!(doppler_factor(s) > 0.6, "after 0.25 s: {s} m/s");
+        assert!(doppler_active(s, &m));
+        while t < 0.8 {
+            s = linger_doppler_speed(s, crate::player::MOVE_SPEED, dt);
+            t += dt;
+        }
+        assert_eq!(doppler_factor(s), 0.0, "after 0.8 s: {s} m/s");
+        assert!(s >= crate::player::MOVE_SPEED, "never below the live speed");
+        // Player-side: the effective speed is the max of live and lingered.
+        let p = crate::player::Player { velocity: Vec3::new(3.0, 0.0, 4.0), doppler_linger: 18.0, ..default() };
+        assert_eq!(p.doppler_speed(), 18.0);
+        let q = crate::player::Player { velocity: Vec3::new(30.0, -5.0, 0.0), doppler_linger: 18.0, ..default() };
+        assert_eq!(q.doppler_speed(), 30.0);
+    }
+
+    #[test]
+    fn unconditional_damage_scales_every_weapon_shot() {
+        assert_eq!(floor_damage_mult(0), 1.0);
+        assert_eq!(floor_damage_mult(1), 1.0);
+        assert!((floor_damage_mult(5) - 1.4).abs() < 1e-6, "Floor 5 = x1.4");
+        assert!((floor_damage_mult(10) - 1.9).abs() < 1e-6);
+        assert_eq!(floor_damage_mult(10), floor_damage_mult(400), "Endless calibration caps");
+        for f in 1..12 {
+            assert!(floor_damage_mult(f + 1) >= floor_damage_mult(f));
+        }
+        let base = PlayerModifiers::default();
+        assert_eq!(weapon_damage_mult(30.0, 1, &base), 1.0, "no upgrades, Floor 1: x1.0 even at speed");
+        let m = PlayerModifiers { damage_mult: 1.25, doppler_damage_bonus: 0.30, doppler_spread_mult: 0.80, ..default() };
+        assert!((weapon_damage_mult(0.0, 1, &m) - 1.25).abs() < 1e-6, "upgrade damage never needs speed");
+        assert!((weapon_damage_mult(0.0, 5, &m) - 1.25 * 1.4).abs() < 1e-5);
+        assert!((weapon_damage_mult(30.0, 5, &m) - 1.25 * 1.4 * 1.3).abs() < 1e-5);
+        // Shotgun pellets, plasma bolts and rockets (direct + splash) all carry it.
+        let d = weapon_damage_mult(0.0, 5, &m);
+        let bolt = PlayerProjectile::plasma(Vec3::X, d);
+        assert!((bolt.damage * bolt.damage_mult - PLASMA_DAMAGE * d).abs() < 1e-4);
+        let rocket = PlayerProjectile::rocket(Vec3::X, d);
+        assert!((rocket.damage * rocket.damage_mult - ROCKET_DIRECT_DAMAGE * d).abs() < 1e-3);
+        assert!((rocket_splash_damage(0.0, ROCKET_SPLASH_RADIUS, d) - ROCKET_SPLASH_DAMAGE * d).abs() < 1e-3);
     }
 
     #[test]

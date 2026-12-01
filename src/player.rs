@@ -102,9 +102,9 @@ pub const MAX_FOV_BONUS_DEG: f32 = 18.0;
 pub const MOVE_SUBSTEP_DT: f32 = 1.0 / 120.0;
 /// Extra air drag above the (Overclock-scaled) air speed ceiling, relative to
 /// the normal quadratic drag: speed bleeds smoothly down to a lowered ceiling.
-pub const OVER_CAP_DRAG_MULT: f32 = 2.5;
+pub const OVER_CAP_DRAG_MULT: f32 = 1.35;
 /// Minimum bleed (m/s^2) while above the air speed ceiling.
-pub const OVER_CAP_MIN_BLEED: f32 = 6.0;
+pub const OVER_CAP_MIN_BLEED: f32 = 2.5;
 
 // --- Signal Jump Pads ----------------------------------------------------------
 /// Horizontal trigger radius of a jump pad (m).
@@ -214,6 +214,9 @@ pub struct Player {
     pub prev_pos: Option<Vec3>,
     /// Grounded running distance (m) since the last footstep.
     pub stride: f32,
+    /// Peak-held horizontal speed for Doppler Overdrive (decays at
+    /// [`crate::weapons::DOPPLER_LINGER_DECAY`] once the player slows).
+    pub doppler_linger: f32,
 }
 
 impl Default for Player {
@@ -249,11 +252,18 @@ impl Default for Player {
             strafe_tilt: 0.0,
             prev_pos: None,
             stride: 0.0,
+            doppler_linger: 0.0,
         }
     }
 }
 
 impl Player {
+    /// Horizontal speed Doppler Overdrive reads: the live speed or the
+    /// briefly lingered peak, whichever is higher.
+    pub fn doppler_speed(&self) -> f32 {
+        Vec2::new(self.velocity.x, self.velocity.z).length().max(self.doppler_linger)
+    }
+
     /// Apply damage; armor absorbs half of it while it lasts.
     /// Returns the HP actually lost (0 while invulnerable).
     pub fn apply_damage(&mut self, amount: f32) -> f32 {
@@ -458,6 +468,7 @@ fn snap_player_to_spawn(
         p.prev_yaw = p.yaw;
         p.pitch = 0.0;
         p.velocity = Vec3::ZERO;
+        p.doppler_linger = 0.0;
         p.grounded = true;
         p.dash_timer = 0.0;
         p.coyote_timer = 0.0;
@@ -774,7 +785,8 @@ pub fn apply_air_control(vel_xz: Vec2, wish_dir: Vec2, dt: f32) -> Vec2 {
 /// Above the soft ceiling ([`air_speed_cap`]) speed is not snapped down: it
 /// bleeds smoothly ([`OVER_CAP_DRAG_MULT`] x the drag, at least
 /// [`OVER_CAP_MIN_BLEED`] m/s^2) until it settles on the ceiling, so losing a
-/// 5G Overclock bar mid-hop eases 45 -> 36 m/s instead of a one-frame snap.
+/// 5G Overclock bar mid-hop eases 45 -> 36 m/s over ~0.5-0.75 s instead of
+/// braking (the bleed was softened so speed tech survives a signal dip).
 /// [`AIR_SPEED_HARD_CAP`] is the only immediate clamp. All thresholds scale
 /// with upgrades / 5G Overclock.
 pub fn apply_air_drag(vel_xz: Vec2, base_max_speed: f32, dt: f32) -> Vec2 {
@@ -947,6 +959,8 @@ fn move_player(
 
     // Uniform substeps of at most `MOVE_SUBSTEP_DT` (the epsilon keeps an
     // exact 60 Hz frame at two substeps despite float rounding).
+    // Doppler Overdrive peak-hold: this frame's top speed (before and after the step).
+    let speed_before = Vec2::new(p.velocity.x, p.velocity.z).length();
     let substeps = ((dt / MOVE_SUBSTEP_DT - 1e-3).ceil().max(1.0)) as u32;
     let sub_dt = dt / substeps as f32;
     let mut thud = false;
@@ -1047,6 +1061,8 @@ fn move_player(
         }
     }
     p.prev_yaw = p.yaw;
+    let frame_peak = speed_before.max(Vec2::new(p.velocity.x, p.velocity.z).length());
+    p.doppler_linger = crate::weapons::linger_doppler_speed(p.doppler_linger, frame_peak, dt);
     if thud {
         sfx.play(SfxEvent::LandThud);
     }
@@ -1440,6 +1456,28 @@ mod tests {
         // ...but never past the absolute physics-safety ceiling.
         assert_eq!(air_speed_cap(MOVE_SPEED * 2.0), AIR_SPEED_HARD_CAP);
         assert!(apply_air_drag(Vec2::new(0.0, 90.0), MOVE_SPEED * 2.0, DT).length() <= AIR_SPEED_HARD_CAP + 1e-3);
+    }
+
+    #[test]
+    fn losing_overclock_mid_air_eases_off_instead_of_braking() {
+        assert!(OVER_CAP_DRAG_MULT < 1.5 && OVER_CAP_MIN_BLEED <= 2.5);
+        // Pre-pass bleed (2.5x drag, >= 6 m/s^2) for comparison.
+        let old = |v: f32| {
+            let excess = v - AIR_DRAG_START;
+            v - (AIR_DRAG_K * excess * excess * 2.5).max(6.0) * DT
+        };
+        let (mut v, mut o) = (Vec2::new(0.0, -45.0), 45.0f32);
+        for _ in 0..15 {
+            v = apply_air_drag(v, MOVE_SPEED, DT);
+            o = old(o).max(MAX_AIR_SPEED);
+        }
+        // A quarter second after the bar drops, noticeably more speed is kept.
+        assert!(v.length() > o + 1.0, "new {} vs old {o}", v.length());
+        // Just above the ceiling the bleed is well under 60% of the old one.
+        let start = MAX_AIR_SPEED + 0.5;
+        let just_over = apply_air_drag(Vec2::new(start, 0.0), MOVE_SPEED, DT).x;
+        assert!(start - just_over < 0.6 * (start - old(start)), "{just_over}");
+        assert!(just_over > MAX_AIR_SPEED);
     }
 
     #[test]

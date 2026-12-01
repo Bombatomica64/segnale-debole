@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::{SfxEvent, SfxQueue};
 use crate::fx::{Fx, HudFeed};
 use crate::level::{
-    yaw_facing, Cell, JumpPadSpec, LevelEntity, LevelGrid, RampDir, Room, RoomFeature, ATRIUM_SIZE, CATWALK_HEIGHT, CELL_SIZE, JUMP_PAD_ATRIUM_UP,
+    yaw_facing, Cell, JumpPadSpec, LevelEntity, LevelGrid, RampDir, Room, RoomFeature, CATWALK_HEIGHT, CELL_SIZE, JUMP_PAD_ATRIUM_UP,
     PILLAR_RADIUS, TOWER_MAST_RADIUS,
 };
 use crate::meta::{default_catalog, CarrierContract, HandsetSkin, PlayerProfile, ProfileStore, RunLoadout, StarterChip, UserSettings};
@@ -416,6 +416,9 @@ pub const TRIAL_CHECKPOINTS: usize = 3;
 /// Course size (cells).
 pub const TRIAL_WIDTH: i32 = 27;
 pub const TRIAL_DEPTH: i32 = 17;
+/// The course's hand-placed 7x7 Signal Atrium (decoupled from the procedural
+/// `level::ATRIUM_SIZE` so leaderboard times stay comparable).
+pub const TRIAL_ATRIUM_SIZE: i32 = 7;
 /// Feet below this height inside a pit cell = rescued back to the last checkpoint.
 pub const PIT_RESCUE_Y: f32 = -0.3;
 
@@ -464,8 +467,8 @@ pub fn build_time_trial_grid() -> LevelGrid {
     }
     // Signal Atrium: 7x7 open roof, 3x3 tower pedestal, west ramp + south pad.
     let amin = IVec2::new(19, 1);
-    for z in 0..ATRIUM_SIZE {
-        for x in 0..ATRIUM_SIZE {
+    for z in 0..TRIAL_ATRIUM_SIZE {
+        for x in 0..TRIAL_ATRIUM_SIZE {
             let c = amin + IVec2::new(x, z);
             if matches!(g.cell(c), Cell::Wall) {
                 g.set(c, Cell::AtriumFloor);
@@ -473,7 +476,7 @@ pub fn build_time_trial_grid() -> LevelGrid {
             open_roof(&mut g, c);
         }
     }
-    let tower = amin + IVec2::splat(ATRIUM_SIZE / 2);
+    let tower = amin + IVec2::splat(TRIAL_ATRIUM_SIZE / 2);
     g.tower = tower;
     for z in -1..=1 {
         for x in -1..=1 {
@@ -487,7 +490,7 @@ pub fn build_time_trial_grid() -> LevelGrid {
         g.pillars.push(cell_xz(amin + IVec2::new(dx, dz)));
         g.pillar_radii.push(PILLAR_RADIUS);
     }
-    g.rooms.push(Room { min: amin, size: IVec2::splat(ATRIUM_SIZE), feature: RoomFeature::None });
+    g.rooms.push(Room { min: amin, size: IVec2::splat(TRIAL_ATRIUM_SIZE), feature: RoomFeature::None });
     // Pit hall + jump-pad bay / east catwalk: open roof so pad and
     // rocket-jump arcs have headroom.
     for (xs, zs) in [(8..=13, 1..=6), (17..=22, 9..=15)] {

@@ -36,7 +36,9 @@ pub const SLAB_BOTTOM: f32 = -1.6;
 pub const STEP_HEIGHT: f32 = 0.5;
 pub const PILLAR_RADIUS: f32 = 0.45;
 pub const TOWER_MAST_RADIUS: f32 = 0.7;
-pub const ATRIUM_SIZE: i32 = 7;
+/// Atrium side (cells): 11 = 44 m, exactly 4 macro nodes (no sealed strip)
+/// and odd, so the tower pedestal sits dead center.
+pub const ATRIUM_SIZE: i32 = 11;
 /// Vertical launch speed of an atrium jump pad (onto the tower pedestal).
 pub const JUMP_PAD_ATRIUM_UP: f32 = 13.5;
 /// Barrels placed on floor `f`: `BARREL_BASE_COUNT + min(f, 4)` (5..=8).
@@ -386,15 +388,19 @@ impl LevelGrid {
 pub const MACRO_STEP: i32 = 3;
 /// Macro nodes the spawn launch lane runs straight through (incl. the airlock).
 pub const SPAWN_LANE_NODES: i32 = 3;
+/// Room side lengths (cells): 8 fills 3 macro nodes exactly, 10 spans 4
+/// with a sealed strip.
+pub const ROOM_SMALL: i32 = 8;
+pub const ROOM_LARGE: i32 = 10;
 /// Chance a macro node stays solid rock (never carved by the maze).
-const SOLID_NODE_CHANCE: f64 = 0.2;
+const SOLID_NODE_CHANCE: f64 = 0.12;
 
-/// Macro nodes per floor side: 8, 8, 9, 9, 10 (capped at Floor 5).
+/// Macro nodes per floor side: 9, 9, 10, 10, 11 (capped at Floor 5).
 fn macro_nodes_for_floor(floor: u32) -> i32 {
-    7 + (floor.clamp(1, 5) as i32 + 1) / 2
+    8 + (floor.clamp(1, 5) as i32 + 1) / 2
 }
 
-/// Grid side length for a floor: `MACRO_STEP * nodes + 1` (25, 25, 28, 28, 31).
+/// Grid side length for a floor: `MACRO_STEP * nodes + 1` (28, 28, 31, 31, 34).
 pub fn grid_size_for_floor(floor: u32) -> i32 {
     MACRO_STEP * macro_nodes_for_floor(floor) + 1
 }
@@ -404,7 +410,7 @@ fn macro_nodes(n: i32) -> i32 {
     (n - 1) / MACRO_STEP
 }
 
-/// Macro nodes a room side of `size` cells spans (5 -> 2, 7 -> 3, 8 -> 3).
+/// Macro nodes a room side of `size` cells spans (5 -> 2, 7 -> 3, 8 -> 3, 10 -> 4, 11 -> 4).
 fn rect_nodes(size: i32) -> i32 {
     (size + MACRO_STEP) / MACRO_STEP
 }
@@ -709,7 +715,7 @@ fn try_generate(floor: u32, seed: u64, features: bool, guaranteed: bool) -> Opti
     }
     g.rooms.push(atrium);
 
-    // 4. Rooms: 5x5 / 5x7 / 7x5 / 7x7, macro-node aligned (so every exit is a
+    // 4. Rooms: 8x8 / 8x10 / 10x8 / 10x10 (32-40 m), macro-node aligned (so every exit is a
     //    full 2-cell passage), non-overlapping with a 1-cell wall between
     //    footprints, clear of the spawn launch bay.
     let room_target = 3 + floor.clamp(1, 5) as usize / 2;
@@ -717,8 +723,8 @@ fn try_generate(floor: u32, seed: u64, features: bool, guaranteed: bool) -> Opti
     while g.rooms.len() < room_target + 1 && tries < 200 {
         tries += 1;
         let size = IVec2::new(
-            if rng.random_bool(0.5) { 7 } else { 5 },
-            if rng.random_bool(0.5) { 7 } else { 5 },
+            if rng.random_bool(0.5) { ROOM_LARGE } else { ROOM_SMALL },
+            if rng.random_bool(0.5) { ROOM_LARGE } else { ROOM_SMALL },
         );
         let span = IVec2::new(rect_nodes(size.x), rect_nodes(size.y));
         if span.x > m || span.y > m {
@@ -2197,11 +2203,20 @@ mod tests {
 
     #[test]
     fn grid_sizes_follow_the_macro_pitch() {
-        assert_eq!((1..=6).map(grid_size_for_floor).collect::<Vec<_>>(), vec![25, 25, 28, 28, 31, 31]);
+        assert_eq!((1..=6).map(grid_size_for_floor).collect::<Vec<_>>(), vec![28, 28, 31, 31, 34, 34]);
         for floor in 1..=40 {
             assert_eq!((grid_size_for_floor(floor) - 1) % MACRO_STEP, 0);
         }
-        assert_eq!((rect_nodes(5), rect_nodes(7), rect_nodes(ATRIUM_SIZE)), (2, 3, 3));
+        assert_eq!((rect_nodes(5), rect_nodes(7), rect_nodes(ATRIUM_SIZE)), (2, 3, 4));
+        assert_eq!((rect_nodes(ROOM_SMALL), rect_nodes(ROOM_LARGE)), (3, 4));
+        // The atrium fills its macro nodes exactly (no sealed strip) and is odd
+        // (pedestal dead center).
+        assert_eq!(ATRIUM_SIZE % MACRO_STEP, MACRO_STEP - 1);
+        assert_eq!(ATRIUM_SIZE % 2, 1);
+        // Every room side lands on a supported alignment (exact or sealed strip).
+        for s in [ROOM_SMALL, ROOM_LARGE, ATRIUM_SIZE] {
+            assert_ne!(s % MACRO_STEP, 0, "{s} would leave an unsealed 2-cell strip");
+        }
     }
 
     #[test]
@@ -2225,12 +2240,13 @@ mod tests {
             // Still a facility (corridors around solid masses), not one open field.
             let open = g.cells.iter().filter(|c| !c.is_wall()).count();
             let frac = open as f32 / g.cells.len() as f32;
-            assert!((0.4..0.75).contains(&frac), "floor {floor} seed {seed}: open fraction {frac}");
+            // (Roomier since the arena pass: bigger atrium / rooms, fewer solid nodes.)
+            assert!((0.45..0.8).contains(&frac), "floor {floor} seed {seed}: open fraction {frac}");
             open_total += open;
             cells_total += g.cells.len();
         }
         let mean = open_total as f32 / cells_total as f32;
-        assert!((0.45..0.7).contains(&mean), "mean open fraction {mean}");
+        assert!((0.55..0.75).contains(&mean), "mean open fraction {mean}");
     }
 
     #[test]
@@ -2291,7 +2307,7 @@ mod tests {
             let dist = g.walk_distances(g.spawn);
             assert_eq!(g.rooms[0].size, IVec2::splat(ATRIUM_SIZE));
             for room in g.rooms.iter().skip(1) {
-                assert!([5, 7].contains(&room.size.x) && [5, 7].contains(&room.size.y), "room {room:?}");
+                assert!([ROOM_SMALL, ROOM_LARGE].contains(&room.size.x) && [ROOM_SMALL, ROOM_LARGE].contains(&room.size.y), "room {room:?}");
                 sizes.insert((room.size.x, room.size.y));
                 features.insert(format!("{:?}", room.feature));
                 // Feature never blocks the edges: the whole perimeter ring is
@@ -2322,7 +2338,7 @@ mod tests {
                 assert!(has_wide_mouth, "floor {floor} seed {seed}: room {room:?} lacks a >=2-cell contiguous doorway");
             }
         }
-        assert_eq!(sizes.len(), 4, "5x5, 5x7, 7x5 and 7x7 rooms all occur: {sizes:?}");
+        assert_eq!(sizes.len(), 4, "8x8, 8x10, 10x8 and 10x10 rooms all occur: {sizes:?}");
         assert_eq!(features.len(), 4, "all room features occur: {features:?}");
     }
 

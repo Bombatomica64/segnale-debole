@@ -2660,8 +2660,8 @@ fn doppler_overdrive_captures_bonus_damage_at_fire_time() {
         step(app, FPS);
         m
     };
-    assert_eq!(shoot_at_speed(&mut app, 5.0), 1.0, "below 20 m/s: no bonus");
-    assert!((shoot_at_speed(&mut app, 25.0) - 1.3).abs() < 1e-5, "above 20 m/s: +30%");
+    assert_eq!(shoot_at_speed(&mut app, 5.0), 1.0, "below the 12 m/s ramp: no bonus");
+    assert!((shoot_at_speed(&mut app, 25.0) - 1.3).abs() < 1e-5, "at full ramp (22+ m/s): +30%");
 }
 
 #[test]
@@ -3236,7 +3236,7 @@ fn endless_floor10_boss_rematch_is_the_carrier_daemon() {
     }
     assert_eq!(app_state(&app), AppState::UpgradeSelect, "Floor 10 completes into the next draft");
     assert!(EnemyKind::HellBaron.stats(35).fire_cooldown >= 1.0);
-    assert!(rush_cap(30) <= 26);
+    assert!(rush_cap(30) <= segnale_debole::extraction::MAX_RUSH_CAP);
 }
 
 /// Floor 5: the full Carrier Daemon fight through production systems - both

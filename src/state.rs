@@ -155,7 +155,7 @@ impl UpgradeId {
     pub fn description(self) -> &'static str {
         match self {
             UpgradeId::DualSimBarrels => "Shotgun fires +3 pellets with a tighter choke.",
-            UpgradeId::FiveGOverclock => "At 4-5 bars: +35% fire rate, +25% move speed.",
+            UpgradeId::FiveGOverclock => "At 4-5 bars: +35% fire rate, +25% move speed. Always: +10% weapon damage.",
             UpgradeId::CopperAntenna => "+1.25 minimum signal bars everywhere.",
             UpgradeId::SignalSiphon => "While you have 3+ bars, demon kills restore +8 HP.",
             UpgradeId::FirewallDaemon => "+40 armor & max armor; regenerates up to 6/s while SOS advances (scaled by upload speed).",
@@ -164,8 +164,8 @@ impl UpgradeId {
             UpgradeId::AirplaneModePhase => "Dash grants invuln, a static shockwave, and -15% cooldown.",
             UpgradeId::HighCapacityCell => "Ammo caps +35%; all pickups +30% fuller.",
             UpgradeId::SubGhzPenetration => "Walls attenuate 55% less; Ping projects a floor route to the Tower.",
-            UpgradeId::DopplerOverdrive => "At 20+ m/s: +30% weapon damage and 20% tighter shotgun choke.",
-            UpgradeId::BlastThrusters => "Rocket jump +25% boost, +20% blast radius, -50% self-damage.",
+            UpgradeId::DopplerOverdrive => "Builds from 12 to 22+ m/s (lingers ~0.5s): up to +30% weapon damage, 20% tighter choke.",
+            UpgradeId::BlastThrusters => "Rocket jump +25% boost, +20% blast radius, -50% self-damage, +15% weapon damage.",
             UpgradeId::StoreAndForward => "Kills in natural 0-bar blackouts queue up to 3 packets; hitting 3+ bars fires 20-dmg arcs.",
             UpgradeId::EmergencyCallback => "Kill a ping-marked Jammer Fiend to unlock 1 any-signal 5G Overload for 6s.",
             UpgradeId::MissedCall => "Pressing Ping at 0 bars drops a ringing decoy handset drawing nearby Imps for 2.5s.",
@@ -231,9 +231,13 @@ pub struct PlayerModifiers {
     pub wave_interval_mult: f32,
     /// Low-Battery Mode contract: no HP field repair between floors.
     pub skip_floor_heal: bool,
-    /// Doppler Overdrive: weapon damage bonus while moving >= 20 m/s.
+    /// Unconditional weapon damage multiplier (all weapons, direct + splash):
+    /// 5G Overclock and Blast Thrusters add to it.
+    pub damage_mult: f32,
+    /// Doppler Overdrive: full weapon damage bonus (ramps in with speed, see
+    /// `weapons::doppler_factor`).
     pub doppler_damage_bonus: f32,
-    /// Doppler Overdrive: shotgun spread multiplier while moving >= 20 m/s.
+    /// Doppler Overdrive: shotgun spread multiplier at full ramp.
     pub doppler_spread_mult: f32,
     /// Blast Thrusters: rocket-jump impulse multiplier.
     pub rocket_jump_mult: f32,
@@ -281,6 +285,7 @@ impl Default for PlayerModifiers {
             upload_duration_mult: 1.0,
             wave_interval_mult: 1.0,
             skip_floor_heal: false,
+            damage_mult: 1.0,
             doppler_damage_bonus: 0.0,
             doppler_spread_mult: 1.0,
             rocket_jump_mult: 1.0,

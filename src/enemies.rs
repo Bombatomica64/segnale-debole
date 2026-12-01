@@ -26,7 +26,7 @@ use crate::state::{GameSet, PlayerModifiers, RunStats};
 use crate::weapons::{spawn_pickup, PickupAssets, PickupKind};
 
 /// Mobile Dead Zone projected by every living Jammer Fiend.
-pub const FIEND_FIELD_RADIUS: f32 = 13.0;
+pub const FIEND_FIELD_RADIUS: f32 = 9.5;
 pub const FIEND_FIELD_STRENGTH: f32 = 2.5;
 /// Static Enrage speed multiplier (Imps inside Dead Zones).
 pub const ENRAGE_SPEED_MULT: f32 = 1.35;
@@ -98,9 +98,11 @@ impl EnemyKind {
     pub fn stats(self, floor: u32) -> EnemyStats {
         const HELL_BARON_MIN_COOLDOWN: f32 = 1.1;
         let f = floor.max(1) as f32;
+        // HP grows on its own, gentler curve past Floor 5 (Endless).
+        let hf = hp_floor_scale(floor);
         match self {
             EnemyKind::Imp => EnemyStats {
-                hp: 50.0 + 6.0 * f,
+                hp: 50.0 + 6.0 * hf,
                 speed: 5.2,
                 radius: 0.45,
                 height: 1.9,
@@ -114,7 +116,7 @@ impl EnemyKind {
                 hit_spheres: &[(0.55, 0.42), (1.15, 0.5), (1.62, 0.4)],
             },
             EnemyKind::Cacodemon => EnemyStats {
-                hp: 110.0 + 12.0 * f,
+                hp: 110.0 + 12.0 * hf,
                 speed: 3.6,
                 radius: 0.9,
                 height: 1.8,
@@ -128,7 +130,7 @@ impl EnemyKind {
                 hit_spheres: &[(0.0, 0.98)],
             },
             EnemyKind::JammerFiend => EnemyStats {
-                hp: 150.0 + 15.0 * f,
+                hp: 150.0 + 15.0 * hf,
                 speed: 3.0,
                 radius: 0.6,
                 height: 2.4,
@@ -142,7 +144,7 @@ impl EnemyKind {
                 hit_spheres: &[(0.6, 0.55), (1.4, 0.7), (2.05, 0.42)],
             },
             EnemyKind::HellBaron => EnemyStats {
-                hp: 600.0 + 90.0 * f,
+                hp: HELL_BARON_BASE_HP + HELL_BARON_HP_PER_FLOOR * hf,
                 speed: 4.4,
                 radius: 0.95,
                 height: 3.3,
@@ -158,7 +160,7 @@ impl EnemyKind {
                 hit_spheres: &[(0.8, 0.8), (1.9, 0.95), (2.85, 0.6)],
             },
             EnemyKind::PhaseStalker => EnemyStats {
-                hp: 85.0 + 10.0 * f,
+                hp: 85.0 + 10.0 * hf,
                 speed: 6.4,
                 radius: 0.45,
                 height: 2.1,
@@ -172,7 +174,7 @@ impl EnemyKind {
                 hit_spheres: &[(0.6, 0.42), (1.28, 0.50), (1.78, 0.42)],
             },
             EnemyKind::RelaySniper => EnemyStats {
-                hp: 95.0 + 12.0 * f,
+                hp: 95.0 + 12.0 * hf,
                 speed: 2.6,
                 radius: 0.55,
                 height: 2.7,
@@ -205,6 +207,20 @@ impl EnemyKind {
 }
 
 /// Carrier Daemon HP: 1200 on Floor 5, +200 per floor beyond (Endless 10/15/20...).
+/// Hell Baron HP: `480 + 60 * f` (540 on Floor 1, 780 on Floor 5).
+pub const HELL_BARON_BASE_HP: f32 = 480.0;
+pub const HELL_BARON_HP_PER_FLOOR: f32 = 60.0;
+/// Endless floors past Floor 5 add only this share of a floor's HP growth.
+pub const ENDLESS_HP_GROWTH: f32 = 0.5;
+
+/// Floor factor of demon HP: the floor itself up to Floor 5, then half a
+/// step per Endless floor (Floor 10 scales like 7.5).
+pub fn hp_floor_scale(floor: u32) -> f32 {
+    let f = floor.max(1) as f32;
+    let standard = crate::state::FINAL_FLOOR as f32;
+    if f <= standard { f } else { standard + (f - standard) * ENDLESS_HP_GROWTH }
+}
+
 pub fn carrier_daemon_hp(floor: u32) -> f32 {
     1200.0 + 200.0 * floor.saturating_sub(5) as f32
 }
@@ -2296,12 +2312,24 @@ pub fn spawn_pos_for(kind: EnemyKind, grid: &LevelGrid, c: IVec2) -> Vec3 {
 // Garrison placement
 // ---------------------------------------------------------------------------
 
+/// Demons in a floor's starting garrison: 5, 7, 8, 10, 11 on Floors 1-5
+/// (~30% thinner than before; the bigger maps spread them further), capped
+/// at [`MAX_GARRISON`].
 pub fn garrison_size(floor: u32) -> usize {
-    (5 + 2 * floor.max(1) as usize).min(16)
+    let f = floor.max(1) as usize;
+    (4 + f + f / 2).min(MAX_GARRISON)
 }
 
+/// Garrison cap on deep Endless floors (fits 4 Fiends, 3 Cacodemons, 3 Stalkers, 3 Snipers).
+pub const MAX_GARRISON: usize = 13;
+
 pub fn garrison_fiends(floor: u32) -> usize {
-    (floor.max(1) as usize).div_ceil(2).min(5)
+    (floor.max(1) as usize).div_ceil(2).min(4)
+}
+
+/// Cacodemons in a floor's garrison.
+pub fn garrison_cacos(floor: u32) -> usize {
+    (1 + floor as usize / 2).min(3)
 }
 
 /// Phase Stalkers in a floor's garrison (none on Floor 1).
@@ -2342,7 +2370,7 @@ pub fn garrison_plan(grid: &LevelGrid, rng: &mut impl Rng) -> Vec<(EnemyKind, IV
     cands.shuffle(rng);
     let total = garrison_size(floor);
     let fiends = garrison_fiends(floor);
-    let cacos = (1 + floor as usize / 2).min(5);
+    let cacos = garrison_cacos(floor);
     let stalkers = garrison_stalkers(floor);
     let snipers = garrison_snipers(floor);
     let spread = |picked: &[IVec2], c: IVec2| picked.iter().all(|p| (*p - c).abs().max_element() >= 2);
@@ -4025,7 +4053,7 @@ mod tests {
                 assert!(st.hp.is_finite() && st.hp > 0.0);
             }
         }
-        assert!(garrison_fiends(40) <= 5 && garrison_size(40) <= 16);
+        assert!(garrison_fiends(40) <= 4 && garrison_size(40) <= MAX_GARRISON);
     }
 
     #[test]
@@ -4043,6 +4071,52 @@ mod tests {
             assert_eq!(fiends, garrison_fiends(floor));
         }
         assert!(garrison_size(5) > garrison_size(1));
+    }
+
+    #[test]
+    fn garrisons_are_thinner_and_every_role_always_fits() {
+        assert_eq!((1..=5).map(garrison_size).collect::<Vec<_>>(), vec![5, 7, 8, 10, 11]);
+        // ~25-30% fewer than the old `5 + 2f` (7..15).
+        for f in 1..=5u32 {
+            let old = 5 + 2 * f as usize;
+            let cut = 1.0 - garrison_size(f) as f32 / old as f32;
+            assert!((0.2..=0.3).contains(&cut), "floor {f}: {cut}");
+        }
+        for f in 1..=60u32 {
+            let roles = garrison_fiends(f) + garrison_cacos(f) + garrison_stalkers(f) + garrison_snipers(f);
+            assert!(roles <= garrison_size(f), "floor {f}: {roles} roles > {}", garrison_size(f));
+            assert!(garrison_size(f) <= MAX_GARRISON);
+        }
+        assert_eq!(garrison_size(40), MAX_GARRISON);
+    }
+
+    #[test]
+    fn demon_hp_softens_on_endless_floors_and_baron_is_lighter() {
+        for f in 1..=5u32 {
+            assert_eq!(hp_floor_scale(f), f as f32, "standard floors scale as before");
+        }
+        assert_eq!(hp_floor_scale(10), 7.5);
+        assert_eq!(EnemyKind::Imp.stats(3).hp, 68.0);
+        assert_eq!(EnemyKind::Imp.stats(10).hp, 95.0);
+        assert_eq!(EnemyKind::HellBaron.stats(1).hp, 540.0);
+        assert_eq!(EnemyKind::HellBaron.stats(5).hp, 780.0);
+        assert_eq!(EnemyKind::HellBaron.stats(10).hp, 930.0);
+        for k in EnemyKind::ALL {
+            let mut prev = 0.0;
+            for f in 1..=30 {
+                let hp = k.stats(f).hp;
+                assert!(hp >= prev, "{k:?} floor {f}");
+                prev = hp;
+            }
+        }
+        // Floor calibration keeps pace with demon HP growth through Floor 10
+        // (within 5%): an upgrade-light build's time-to-kill stays flat.
+        for f in [2u32, 3, 5, 8, 10] {
+            for k in [EnemyKind::Imp, EnemyKind::Cacodemon, EnemyKind::HellBaron] {
+                let hp_growth = k.stats(f).hp / k.stats(1).hp;
+                assert!(crate::weapons::floor_damage_mult(f) * 1.05 >= hp_growth, "{k:?} floor {f}: {hp_growth}");
+            }
+        }
     }
 
     #[test]

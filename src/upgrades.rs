@@ -14,12 +14,16 @@ use crate::bot_input::BotControl;
 use crate::meta::{default_catalog, RunLoadout};
 use crate::player::{Player, DASH_COOLDOWN};
 use crate::signal::bars_from_strength;
-use crate::weapons::SHOTGUN_PELLETS;
+use crate::weapons::{DOPPLER_SPEED_FULL, SHOTGUN_PELLETS};
 use crate::state::{AppState, PlayerModifiers, RunStats, UpgradeId};
 
 pub const BASE_MAX_SHELLS: u32 = 50;
 pub const BASE_MAX_PLASMA: u32 = 200;
 pub const BASE_MAX_ROCKETS: u32 = 20;
+/// 5G Overclock: unconditional weapon damage per rank (any signal).
+pub const OVERCLOCK_DAMAGE_BONUS: f32 = 0.10;
+/// Blast Thrusters: unconditional weapon damage per rank.
+pub const BLAST_THRUSTERS_DAMAGE_BONUS: f32 = 0.15;
 
 /// The three offers of the current App Store visit.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
@@ -102,6 +106,8 @@ pub fn apply_upgrade(id: UpgradeId, mods: &mut PlayerModifiers, player: &mut Pla
         UpgradeId::FiveGOverclock => {
             mods.overclock_bonus += 0.35;
             mods.overclock_move_bonus += 0.25;
+            // Unconditional floor so the build never bricks at 0-3 bars.
+            mods.damage_mult += OVERCLOCK_DAMAGE_BONUS;
         }
         UpgradeId::CopperAntenna => mods.min_signal_floor = (mods.min_signal_floor + 1.25).min(4.0),
         UpgradeId::SignalSiphon => mods.siphon_heal += 8.0,
@@ -145,6 +151,7 @@ pub fn apply_upgrade(id: UpgradeId, mods: &mut PlayerModifiers, player: &mut Pla
             mods.rocket_jump_mult += 0.25;
             mods.rocket_splash_mult += 0.20;
             mods.rocket_self_damage_mult *= 0.50;
+            mods.damage_mult += BLAST_THRUSTERS_DAMAGE_BONUS;
         }
         UpgradeId::StoreAndForward => mods.store_and_forward = true,
         UpgradeId::EmergencyCallback => mods.emergency_callback = true,
@@ -167,7 +174,9 @@ pub fn next_rank_preview(id: UpgradeId, mods: &PlayerModifiers) -> String {
         UpgradeId::DualSimBarrels => {
             format!("{} -> {} pellets", SHOTGUN_PELLETS + mods.extra_pellets, SHOTGUN_PELLETS + after.extra_pellets)
         }
-        UpgradeId::FiveGOverclock => format!("+{}% -> +{}% fire @4-5 bars", pct(mods.overclock_bonus), pct(after.overclock_bonus)),
+        UpgradeId::FiveGOverclock => {
+            format!("+{}% fire @4-5b, +{}% dmg", pct(after.overclock_bonus), pct(after.damage_mult - mods.damage_mult))
+        }
         UpgradeId::CopperAntenna => {
             let (a, b) = (bars_from_strength(mods.min_signal_floor), bars_from_strength(after.min_signal_floor));
             if a == b && mods.min_signal_floor >= after.min_signal_floor {
@@ -205,14 +214,19 @@ pub fn next_rank_preview(id: UpgradeId, mods: &PlayerModifiers) -> String {
             pct(1.0 - after.wall_penetration)
         ),
         UpgradeId::DopplerOverdrive => {
-            format!("+{}% dmg, -{}% choke @20m/s", pct(after.doppler_damage_bonus), pct(1.0 - after.doppler_spread_mult))
+            format!(
+                "+{}% dmg, -{}% choke @{:.0}m/s",
+                pct(after.doppler_damage_bonus),
+                pct(1.0 - after.doppler_spread_mult),
+                DOPPLER_SPEED_FULL
+            )
         }
         UpgradeId::BlastThrusters => {
             format!(
-                "x{:.2} jmp, {:.0}% rds, {:.0}% self",
+                "x{:.2} jmp, {:.0}% rds, +{}% dmg",
                 after.rocket_jump_mult,
                 after.rocket_splash_mult * 100.0,
-                after.rocket_self_damage_mult * 100.0
+                pct(after.damage_mult - mods.damage_mult)
             )
         }
         UpgradeId::StoreAndForward => owned_toggle(mods.store_and_forward)
@@ -509,8 +523,9 @@ mod tests {
         assert_eq!(next_rank_preview(UpgradeId::FirewallDaemon, &m), "+0 -> +40 armor, 0 -> 6/s");
         assert_eq!(next_rank_preview(UpgradeId::SignalSpoofer, &m), "Dash @0-1b -> 4b 2.5s (6s CD)");
         assert_eq!(next_rank_preview(UpgradeId::JammerHijack, &m), "Jammer kill -> 8s 5-bar zone");
-        assert_eq!(next_rank_preview(UpgradeId::DopplerOverdrive, &m), "+30% dmg, -20% choke @20m/s");
-        assert_eq!(next_rank_preview(UpgradeId::BlastThrusters, &m), "x1.25 jmp, 120% rds, 50% self");
+        assert_eq!(next_rank_preview(UpgradeId::DopplerOverdrive, &m), "+30% dmg, -20% choke @22m/s");
+        assert_eq!(next_rank_preview(UpgradeId::BlastThrusters, &m), "x1.25 jmp, 120% rds, +15% dmg");
+        assert_eq!(next_rank_preview(UpgradeId::FiveGOverclock, &m), "+35% fire @4-5b, +10% dmg");
 
         // Ranks stack: the preview follows the current modifiers.
         let (mut m2, mut p, mut r) = fresh();
@@ -535,7 +550,7 @@ mod tests {
         apply_upgrade(UpgradeId::DopplerOverdrive, &mut m, &mut p, &mut r);
         assert!((m.doppler_damage_bonus - 0.60).abs() < 1e-6);
         assert!((m.doppler_spread_mult - 0.64).abs() < 1e-6);
-        assert_eq!(next_rank_preview(UpgradeId::DopplerOverdrive, &m), "+90% dmg, -49% choke @20m/s");
+        assert_eq!(next_rank_preview(UpgradeId::DopplerOverdrive, &m), "+90% dmg, -49% choke @22m/s");
 
         apply_upgrade(UpgradeId::BlastThrusters, &mut m, &mut p, &mut r);
         assert!((m.rocket_jump_mult - 1.25).abs() < 1e-6);
@@ -545,10 +560,34 @@ mod tests {
         assert!((m.rocket_jump_mult - 1.50).abs() < 1e-6);
         assert!((m.rocket_splash_mult - 1.40).abs() < 1e-6);
         assert!((m.rocket_self_damage_mult - 0.25).abs() < 1e-6);
+        assert!((m.damage_mult - 1.30).abs() < 1e-6, "two Blast Thrusters ranks: +30% weapon damage");
         assert!(UpgradeId::DopplerOverdrive.is_stackable() && UpgradeId::BlastThrusters.is_stackable());
         assert!(UpgradeId::DopplerOverdrive.is_core() && UpgradeId::BlastThrusters.is_core());
         assert_eq!(UpgradeId::DopplerOverdrive.icon(), "[DOP]");
         assert_eq!(UpgradeId::BlastThrusters.icon(), "[RKT]");
+    }
+
+    #[test]
+    fn core_upgrades_grant_unconditional_weapon_damage() {
+        let (mut m, mut p, mut r) = fresh();
+        assert_eq!(m.damage_mult, 1.0);
+        apply_upgrade(UpgradeId::FiveGOverclock, &mut m, &mut p, &mut r);
+        assert!((m.damage_mult - 1.10).abs() < 1e-6, "5G Overclock: +10% at any signal");
+        apply_upgrade(UpgradeId::BlastThrusters, &mut m, &mut p, &mut r);
+        assert!((m.damage_mult - 1.25).abs() < 1e-6);
+        apply_upgrade(UpgradeId::FiveGOverclock, &mut m, &mut p, &mut r);
+        assert!((m.damage_mult - 1.35).abs() < 1e-6, "ranks stack additively");
+        assert_eq!(next_rank_preview(UpgradeId::FiveGOverclock, &m), "+105% fire @4-5b, +10% dmg");
+        assert_eq!(next_rank_preview(UpgradeId::BlastThrusters, &m), "x1.50 jmp, 140% rds, +15% dmg");
+        // Damage-free upgrades leave it alone.
+        for id in [UpgradeId::DopplerOverdrive, UpgradeId::DualSimBarrels, UpgradeId::HighCapacityCell, UpgradeId::CopperAntenna] {
+            let (mut m, mut p, mut r) = fresh();
+            apply_upgrade(id, &mut m, &mut p, &mut r);
+            assert_eq!(m.damage_mult, 1.0, "{id:?}");
+        }
+        // Low-signal 5G build at Floor 5 still out-damages a bare Floor 1 kit.
+        let low_signal = crate::weapons::weapon_damage_mult(0.0, 5, &m);
+        assert!(low_signal > 1.8, "{low_signal}");
     }
 
     #[test]

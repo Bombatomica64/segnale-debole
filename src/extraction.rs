@@ -93,7 +93,7 @@ pub fn upload_duration(floor: u32) -> f32 {
 }
 
 /// Living-demon ceiling of the Demon Rush (keeps deep Endless floors at 90-120 FPS).
-pub const MAX_RUSH_CAP: usize = 26;
+pub const MAX_RUSH_CAP: usize = 18;
 
 /// Endless Boss Rematch floors (10, 15, 20, ...): the Carrier Daemon returns.
 pub fn is_endless_rematch(floor: u32) -> bool {
@@ -109,9 +109,12 @@ pub fn boss_rush_cap(floor: u32) -> usize {
     rush_cap(floor) * 2 / 3
 }
 
+/// Largest Demon Rush wave: deep Endless waves stay punchy, not a flood.
+pub const MAX_RUSH_WAVE: usize = 5;
+
 /// Demons in one Demon Rush wave (one fewer while the boss is alive).
 pub fn rush_wave_size(floor: u32, boss_alive: bool) -> usize {
-    let n = 2 + floor as usize / 2;
+    let n = (2 + floor as usize / 2).min(MAX_RUSH_WAVE);
     if boss_alive { n.saturating_sub(1).max(1) } else { n }
 }
 
@@ -173,9 +176,10 @@ pub fn fiend_jams_uplink(fiends: &[Vec3], tower: Vec3) -> bool {
     fiends.iter().any(|f| Vec2::new(f.x - tower.x, f.z - tower.z).length() <= TOWER_RING_RADIUS)
 }
 
-/// Max living demons during the rush (FPS + fairness cap).
+/// Max living demons during the rush (FPS + fairness cap): 8 on Floor 1,
+/// 14 on Floor 5 (~25% below the old `9 + 2f`).
 pub fn rush_cap(floor: u32) -> usize {
-    (9 + 2 * floor.max(1) as usize).min(MAX_RUSH_CAP)
+    (7 + 3 * floor.max(1) as usize / 2).min(MAX_RUSH_CAP)
 }
 
 /// Seconds between Demon Rush waves: 5.0..6.5s on Floor 1, tighter deeper down.
@@ -862,12 +866,32 @@ mod tests {
         let cells = rush_cells(&g);
         assert!(cells.len() > 10);
         assert!(rush_cap(5) > rush_cap(1));
-        assert_eq!(rush_cap(1), 11);
-        assert_eq!(rush_cap(5), 19, "standard floors unchanged");
+        assert_eq!((1..=5).map(rush_cap).collect::<Vec<_>>(), vec![8, 10, 11, 13, 14]);
         assert!(rush_cap(30) <= MAX_RUSH_CAP && rush_cap(500) == MAX_RUSH_CAP);
         assert_eq!(upload_duration(5), 44.0);
         assert_eq!(upload_duration(40), upload_duration(10));
         assert!(!is_endless_rematch(5) && !is_endless_rematch(9) && is_endless_rematch(10) && is_endless_rematch(15));
+    }
+
+    #[test]
+    fn rush_is_thinner_and_endless_waves_stay_bounded() {
+        for f in 1..=5u32 {
+            let old = 9 + 2 * f as usize;
+            let cut = 1.0 - rush_cap(f) as f32 / old as f32;
+            assert!((0.2..=0.3).contains(&cut), "floor {f}: {cut}");
+        }
+        assert_eq!(rush_cap(8), MAX_RUSH_CAP);
+        assert_eq!(MAX_RUSH_CAP, 18);
+        assert_eq!(rush_wave_size(1, false), 2);
+        assert_eq!(rush_wave_size(5, false), 4);
+        for f in 1..=200u32 {
+            assert!(rush_wave_size(f, false) <= MAX_RUSH_WAVE && rush_wave_size(f, true) < MAX_RUSH_WAVE);
+            assert!(rush_wave_size(f, false) <= rush_cap(f));
+        }
+        // Endless F10 waves: worst-case HP per wave stays well under the old
+        // 250-400 HP/s floods (5 Cacodemons at the softened HP curve).
+        let wave_hp = rush_wave_size(10, false) as f32 * EnemyKind::Cacodemon.stats(10).hp;
+        assert!(wave_hp <= 1000.0, "{wave_hp}");
     }
 
     #[test]

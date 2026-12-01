@@ -481,7 +481,7 @@ impl ExhibitId {
             ExhibitId::PhaseStalker => "Hold 2+ bars: it can only blink through Dead Zones. Pre-aim the shimmer.",
             ExhibitId::RelaySniper => "Break line of sight when the laser locks, then rocket-jump onto its catwalk.",
             ExhibitId::CarrierDaemon => "Pop the shield pylons first, then dump rockets into the exposed Signal Core.",
-            ExhibitId::Shotgun => "Above 20 m/s Doppler Overdrive tightens the choke: bhop in and blast point-blank.",
+            ExhibitId::Shotgun => "Doppler Overdrive tightens the choke as you speed up (full at 22 m/s): bhop in and blast point-blank.",
             ExhibitId::Plasma => "Lead strafing targets mid-bhop; the stream punishes Cacodemons and Stalkers.",
             ExhibitId::Mortar => "Fire at your feet mid-jump for a 13 m/s launch. Blast Thrusters halves self-damage.",
         }
