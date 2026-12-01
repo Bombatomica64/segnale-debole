@@ -39,7 +39,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: nginx
-          image: docker.io/library/segnale-debole-web:v1.4.0
+          image: docker.io/library/segnale-debole-web:v1.4.1
           imagePullPolicy: Never
           ports:
             - name: http
@@ -99,7 +99,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: docker.io/library/segnale-debole-api:v1.4.0
+          image: docker.io/library/segnale-debole-api:v1.4.1
           imagePullPolicy: Never
           ports:
             - name: api
