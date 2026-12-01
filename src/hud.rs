@@ -438,7 +438,7 @@ pub fn centered(commands: &mut Commands, parent: Entity) -> Entity {
 }
 
 /// Firmware stamp of the title lockup.
-pub const OS_STAMP: &str = "UAC-OS v1.0";
+pub const OS_STAMP: &str = concat!("UAC-OS v", env!("CARGO_PKG_VERSION"));
 
 /// One field-manual binding: the keycaps and what they do.
 pub type KeyBind = (&'static [&'static str], &'static str);
@@ -4928,7 +4928,7 @@ mod tests {
                 assert!(!keys.contains(&"F9") && !what.contains("debug"), "{keys:?} {what}");
             }
         }
-        assert_eq!(OS_STAMP, "UAC-OS v1.0");
+        assert_eq!(OS_STAMP, concat!("UAC-OS v", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

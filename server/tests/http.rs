@@ -160,12 +160,16 @@ fn bearer(token: &str) -> String {
 #[tokio::test]
 async fn healthz_and_livez_ok() {
     let t = test_app();
+    let v = env!("CARGO_PKG_VERSION");
     let r = send(&t.app, get("/api/v1/livez")).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.json, json!({"status": "ok"}));
+    assert_eq!(r.json, json!({"status": "ok", "version": v}));
     let r = send(&t.app, get("/api/v1/healthz")).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.json, json!({"status": "ok"}));
+    assert_eq!(r.json, json!({"status": "ok", "version": v}));
+    let r = send(&t.app, get("/api/v1/version")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json, json!({"version": v}));
 }
 
 #[tokio::test]

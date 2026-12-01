@@ -73,6 +73,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/livez", get(livez))
         .route("/api/v1/healthz", get(healthz))
+        .route("/api/v1/version", get(version))
         .route("/api/v1/auth/login", get(login))
         .route("/api/v1/auth/callback", get(callback))
         .route("/api/v1/auth/logout", post(logout))
@@ -298,18 +299,24 @@ fn rfc3339(t: chrono::DateTime<Utc>) -> String {
 // Handlers
 // ---------------------------------------------------------------------------
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Process-only liveness probe (does not query Postgres so DB outages do not
 /// restart the API pod and discard pending logins).
 async fn livez() -> Response {
-    Json(json!({ "status": "ok" })).into_response()
+    Json(json!({ "status": "ok", "version": VERSION })).into_response()
+}
+
+async fn version() -> Response {
+    Json(json!({ "version": VERSION })).into_response()
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {
     match state.store.health_check().await {
-        Ok(()) => Json(json!({ "status": "ok" })).into_response(),
+        Ok(()) => Json(json!({ "status": "ok", "version": VERSION })).into_response(),
         Err(e) => {
             eprintln!("[segnale_server] health check failed: {e}");
-            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "status": "unavailable" }))).into_response()
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "status": "unavailable", "version": VERSION }))).into_response()
         }
     }
 }
