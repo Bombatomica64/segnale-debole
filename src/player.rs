@@ -1477,7 +1477,7 @@ mod tests {
 
     #[test]
     fn losing_overclock_mid_air_eases_off_instead_of_braking() {
-        assert!(OVER_CAP_DRAG_MULT < 1.5 && OVER_CAP_MIN_BLEED <= 2.5);
+        const { assert!(OVER_CAP_DRAG_MULT < 1.5 && OVER_CAP_MIN_BLEED <= 2.5) };
         // Pre-pass bleed (2.5x drag, >= 6 m/s^2) for comparison.
         let old = |v: f32| {
             let excess = v - AIR_DRAG_START;

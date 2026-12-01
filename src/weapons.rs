@@ -3580,7 +3580,7 @@ mod tests {
             assert_eq!(doppler_damage_mult(s, &m), 1.0);
             assert_eq!(doppler_spread_mult(s, &m), 1.0);
         }
-        assert!(DOPPLER_SPEED_MIN > crate::player::MOVE_SPEED && DOPPLER_SPEED_FULL > DOPPLER_SPEED_MIN);
+        const { assert!(DOPPLER_SPEED_MIN > crate::player::MOVE_SPEED && DOPPLER_SPEED_FULL > DOPPLER_SPEED_MIN) };
         // Linear ramp: halfway = half the bonus, no cliff anywhere.
         let mid = (DOPPLER_SPEED_MIN + DOPPLER_SPEED_FULL) * 0.5;
         assert!((doppler_factor(mid) - 0.5).abs() < 1e-6);
