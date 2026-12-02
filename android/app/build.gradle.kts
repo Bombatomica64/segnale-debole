@@ -11,8 +11,8 @@ android {
         applicationId = "dev.bombatomica64.segnaledebole"
         minSdk = 26
         targetSdk = 35
-        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 11
-        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.4.3"
+        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 12
+        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.5.0"
         ndk {
             // `libsegnale_debole.so` is built for arm64 only (cargo ndk -t arm64-v8a).
             abiFilters += "arm64-v8a"
