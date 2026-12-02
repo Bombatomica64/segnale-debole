@@ -1183,6 +1183,7 @@ fn spawn_viewmodels(
     mut images: ResMut<Assets<Image>>,
     loadout: Option<Res<RunLoadout>>,
     render_msaa: Option<Res<crate::perf::RenderMsaa>>,
+    raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
 ) {
     let Ok((cam, proj)) = cams.single() else { return };
     let msaa = render_msaa.map(|m| m.0).unwrap_or(Msaa::Sample2);
@@ -1232,12 +1233,26 @@ fn spawn_viewmodels(
             msaa,
             Projection::Perspective(PerspectiveProjection { fov, near: 0.01, far: 400.0, ..default() }),
             RenderLayers::layer(OVERLAY_LAYER),
+            // Its lights all sit within ~1 m of the camera and reach every
+            // viewmodel fragment: one cluster shades identically and skips the
+            // per-frame GPU clustering of this view.
+            bevy::light::cluster::ClusterConfig::Single,
             // Per-camera ambient: lifts the shadowed left/top faces of metal so the
             // chamfers read instead of crushing to black (the world keeps its own).
             AmbientLight { color: Color::srgb(1.0, 0.86, 0.8), brightness: 220.0, ..default() },
             Transform::default(),
         ))
         .id();
+    // The overlay shares the world camera's main texture and writes it to the
+    // window (opaque alpha everywhere), so the world camera's own copy is
+    // redundant. Raster only: the ray-traced path is untested here.
+    if !raytracing.is_some_and(|r| r.0) {
+        commands.entity(cam).queue(|mut e: EntityWorldMut| {
+            if let Some(mut c) = e.get_mut::<Camera>() {
+                c.output_mode = bevy::camera::CameraOutputMode::Skip;
+            }
+        });
+    }
     // Studio rig on OVERLAY_LAYER: warm key above-left of the gun (lights the faces the
     // camera sees), cool rim from ahead-right for edge specular, low warm fill from below,
     // and a soft key for the phone chassis. The OLED screen is unlit, so it never washes out.

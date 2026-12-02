@@ -444,8 +444,28 @@ impl EmblemAtlas {
         let fill = sat(fin(f.fill));
         // Overclock energy: S / SS / SSS crackle harder and harder.
         let energy = [0.0, 0.0, 0.0, 0.0, 0.4, 0.75, 1.0][rank];
-        let arcs = [0u32, 0, 0, 0, 2, 3, 5][rank];
+        let arc_count = [0, 0, 0, 0, 2, 3, 5][rank];
+        // An arc's motion and noise samples are shared by all its texels.
+        // The last noise segment can round to its endpoint before interpolation.
+        let mut arcs = [(0.0, 0.0, 0.0, [0.0; 9]); 5];
+        let mut active_arcs = 0;
+        for k in 0..arc_count {
+            let kf = k as f32;
+            let seed = (time * 15.0 + kf * 5.3) as u32;
+            if hash(seed, k + 17) < 0.2 {
+                continue;
+            }
+            let dir = if k % 2 == 0 { 1.0 } else { -1.0 };
+            let center = kf / arc_count as f32 + time * (0.11 + 0.045 * kf) * dir;
+            let span = 0.05 + 0.012 * kf;
+            let radius = 0.905 + 0.03 * (kf * 2.1).sin();
+            let noise = core::array::from_fn(|i| hash(seed.wrapping_mul(31).wrapping_add(k), i as u32));
+            arcs[active_arcs] = (center, span, radius, noise);
+            active_arcs += 1;
+        }
+        let arcs = &arcs[..active_arcs];
         let neon = mix3(f.color.map(|c| sat(fin(c))), CRIMSON, hit * 0.85);
+        let dim_neon = neon.map(|channel| channel * 0.24);
         let hot = mix3(neon, WHITE, 0.5);
         let bolt = mix3(neon, ELECTRIC, 0.6);
         let slam = 1.0 - pop;
@@ -453,6 +473,7 @@ impl EmblemAtlas {
         let breathe = 0.5 + 0.5 * (time * (2.6 + energy * 7.0)).sin();
         let crackle = if energy > 0.0 { hash((time * 22.0) as u32, 91) } else { 0.5 };
         let glow_gain = 0.36 + 0.10 * breathe + energy * 0.18 * crackle + 0.28 * surge;
+        let ring_glow = 0.34 + 0.2 * breathe * energy + 0.5 * surge;
         let tick_turn = time * (0.028 + 0.012 * rank as f32);
         // Sheen: a diagonal glint crosses the lettering, then rests off-glyph.
         let sheen_period = 2.9 - 1.3 * energy;
@@ -464,6 +485,8 @@ impl EmblemAtlas {
         let spark = 0.8 + 0.2 * (time * 31.0).sin();
         // Rank-up shockwave + blade slash.
         let wave_r = 0.20 + 0.80 * (1.0 - pop * pop);
+        let wave_gain = pop.sqrt();
+        let wave_color = mix3(WHITE, hot, slam);
         let wave_w = (0.07 * pop + 0.03) * HALF;
         let slash_head = -1.25 + 2.7 * sat(slam / 0.26);
         let slash_tail = -1.25 + 2.7 * sat((slam - 0.10) / 0.50);
@@ -480,6 +503,7 @@ impl EmblemAtlas {
                 0
             };
             let yn = (y as f32 + 0.5 - HALF) / HALF;
+            let shimmer = if energy > 0.5 { energy * 0.16 * (yn * 38.0 - time * 27.0).sin().max(0.0) } else { 0.0 };
             for x in 0..w {
                 let o = (y * w + x) * 4;
                 let sx = x as isize + shift;
@@ -530,55 +554,57 @@ impl EmblemAtlas {
                     // Segmented gauge ring.
                     if rad > RING_IN - 0.14 && rad < RING_OUT + 0.14 {
                         let band = |lo: f32, hi: f32| sat((rad - lo) * HALF + 0.5) * sat((hi - rad) * HALF + 0.5);
-                        over(&mut c, &mut a, [0.0; 3], band(RING_IN - RING_INK, RING_OUT + RING_INK) * 0.84);
-                        let seg = ang * RING_SEGMENTS;
-                        let gap = (seg - seg.floor()).min(seg.ceil() - seg) / RING_SEGMENTS * arc;
-                        let cell = band(RING_IN, RING_OUT) * sat(gap - 0.9);
+                        let ink = band(RING_IN - RING_INK, RING_OUT + RING_INK);
+                        if ink > 0.0 {
+                            over(&mut c, &mut a, [0.0; 3], ink * 0.84);
+                        }
                         let lit = if fill > 0.002 { sat((fill - ang) * arc + 0.5) } else { 0.0 };
-                        over(&mut c, &mut a, [neon[0] * 0.24, neon[1] * 0.24, neon[2] * 0.24], cell * (1.0 - lit) * 0.9);
-                        if lit > 0.0 {
-                            let across = (rad - RING_IN) / (RING_OUT - RING_IN) * 2.0 - 1.0;
-                            let tube = sat(1.0 - across * across);
-                            let heat = sat(1.0 - (fill - ang) / 0.16);
-                            let body = [neon[0] * (0.72 + 0.28 * tube), neon[1] * (0.72 + 0.28 * tube), neon[2] * (0.72 + 0.28 * tube)];
-                            over(&mut c, &mut a, mix3(body, WHITE, (heat * heat * 0.9).max(tube * 0.22 + surge * 0.55).min(1.0)), cell * lit);
-                            // Bloom spilling off the lit arc.
-                            let off = (RING_IN - rad).max(rad - RING_OUT).max(0.0) * HALF;
-                            add(&mut c, &mut a, neon, (-off / 5.0).exp() * lit * (0.34 + 0.2 * breathe * energy + 0.5 * surge) * sat(off) * edge);
+                        let ring = band(RING_IN, RING_OUT);
+                        if ring > 0.0 {
+                            let seg = ang * RING_SEGMENTS;
+                            let gap = (seg - seg.floor()).min(seg.ceil() - seg) / RING_SEGMENTS * arc;
+                            let cell = ring * sat(gap - 0.9);
+                            over(&mut c, &mut a, dim_neon, cell * (1.0 - lit) * 0.9);
+                            if lit > 0.0 {
+                                let across = (rad - RING_IN) / (RING_OUT - RING_IN) * 2.0 - 1.0;
+                                let tube = sat(1.0 - across * across);
+                                let heat = sat(1.0 - (fill - ang) / 0.16);
+                                let body = neon.map(|channel| channel * (0.72 + 0.28 * tube));
+                                over(&mut c, &mut a, mix3(body, WHITE, (heat * heat * 0.9).max(tube * 0.22 + surge * 0.55).min(1.0)), cell * lit);
+                            }
+                        }
+                        // Bloom spilling off the lit arc.
+                        let off = (RING_IN - rad).max(rad - RING_OUT).max(0.0) * HALF;
+                        if lit > 0.0 && off > 0.0 {
+                            add(&mut c, &mut a, neon, (-off / 5.0).exp() * lit * ring_glow * sat(off) * edge);
                         }
                     }
                     // Hot spark at the fill tip.
                     if fill > 0.002 {
                         let (dx, dy) = ((xn - tip_x) * HALF, (yn - tip_y) * HALF);
-                        let d = (dx * dx + dy * dy).sqrt();
-                        if d < 26.0 {
-                            add(&mut c, &mut a, hot, (-d / 5.2).exp() * 0.85 * spark * edge);
-                            add(&mut c, &mut a, WHITE, (-dx.abs().min(dy.abs()) / 1.1).exp() * (-d / 7.5).exp() * 0.75 * spark * edge);
-                            add(&mut c, &mut a, WHITE, sat(4.0 + 1.6 * surge - d + 0.5));
+                        if dx.abs() < 26.0 && dy.abs() < 26.0 {
+                            let d = (dx * dx + dy * dy).sqrt();
+                            if d < 26.0 {
+                                add(&mut c, &mut a, hot, (-d / 5.2).exp() * 0.85 * spark * edge);
+                                add(&mut c, &mut a, WHITE, (-dx.abs().min(dy.abs()) / 1.1).exp() * (-d / 7.5).exp() * 0.75 * spark * edge);
+                                add(&mut c, &mut a, WHITE, sat(4.0 + 1.6 * surge - d + 0.5));
+                            }
                         }
                     }
                     // 6G electric arcs orbiting the ring.
-                    if arcs > 0 && rad > 0.70 {
-                        for k in 0..arcs {
-                            let kf = k as f32;
-                            let dir = if k % 2 == 0 { 1.0 } else { -1.0 };
-                            let center = kf / arcs as f32 + time * (0.11 + 0.045 * kf) * dir;
+                    if rad > 0.70 {
+                        for &(center, span, radius, ref noise) in arcs {
                             let mut da = ang - center;
                             da -= da.round();
-                            let span = 0.05 + 0.012 * kf;
                             if da.abs() >= span {
-                                continue;
-                            }
-                            let seed = (time * 15.0 + kf * 5.3) as u32;
-                            if hash(seed, k + 17) < 0.2 {
                                 continue;
                             }
                             let u = da / span;
                             let env = 1.0 - u * u;
                             let q = (u * 0.5 + 0.5) * 7.0;
                             let qi = q.floor();
-                            let zig = mix(hash(seed.wrapping_mul(31) + k, qi as u32), hash(seed.wrapping_mul(31) + k, qi as u32 + 1), q - qi) * 2.0 - 1.0;
-                            let path = 0.905 + 0.03 * (kf * 2.1).sin() + 0.07 * env * zig;
+                            let zig = mix(noise[qi as usize], noise[qi as usize + 1], q - qi) * 2.0 - 1.0;
+                            let path = radius + 0.07 * env * zig;
                             let d = (rad - path).abs() * HALF;
                             add(&mut c, &mut a, bolt, (-d / 3.6).exp() * 0.6 * env * edge);
                             add(&mut c, &mut a, WHITE, sat(1.5 - d) * env.sqrt() * edge);
@@ -596,16 +622,15 @@ impl EmblemAtlas {
                     let mut col = ramp(tone as f32 / 255.0, neon);
                     let s = xn * 0.8 + yn * 0.6;
                     let glint = (-((s - sheen_at) / 0.13).powi(2)).exp() * 0.85;
-                    let shimmer = if energy > 0.5 { energy * 0.16 * (yn * 38.0 - time * 27.0).sin().max(0.0) } else { 0.0 };
                     col = mix3(col, WHITE, (glint + shimmer + flash).min(1.0));
                     over(&mut c, &mut a, col, fil as f32 / 255.0);
                 }
                 if pop > 0.0 && rad < 1.0 {
                     // Expanding shockwave ring.
                     let off = (rad - wave_r).abs() * HALF;
-                    let wave = pop.sqrt() * edge;
+                    let wave = wave_gain * edge;
                     add(&mut c, &mut a, neon, (-off / (wave_w * 1.6)).exp() * 0.6 * wave);
-                    add(&mut c, &mut a, mix3(WHITE, hot, slam), smooth(1.0 - off / wave_w) * 1.2 * wave);
+                    add(&mut c, &mut a, wave_color, smooth(1.0 - off / wave_w) * 1.2 * wave);
                     // Diagonal white blade-slash streak (lower left to upper right).
                     let along = xn * 0.866 - yn * 0.5;
                     if slash_fade > 0.0 && along < slash_head && along > slash_tail {

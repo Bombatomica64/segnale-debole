@@ -36,6 +36,7 @@ pub mod props;
 pub mod raytracing;
 pub mod rumble;
 pub mod sculpt;
+pub mod shader_patch;
 pub mod signal;
 pub mod state;
 pub mod style;
@@ -119,6 +120,8 @@ impl Plugin for GamePlugin {
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
         let store = meta::ProfileStore::open(meta::resolve_profile_path(true));
         app.insert_resource(store).add_plugins((CoreGameplayPlugin, hud::HudPlugin));
+        // Exact-result lighting shortcut in Bevy's PBR shader (render builds only).
+        app.add_plugins(shader_patch::ShaderPatchPlugin);
         // Env-driven dev hooks (PNG screenshot tours, playtest bot) are
         // desktop tooling; Android and wasm32 have no env or `png` feature.
         #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
