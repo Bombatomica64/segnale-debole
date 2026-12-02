@@ -2957,7 +2957,6 @@ pub fn spawn_enemy_projectile(commands: &mut Commands, fx: &FxAssets, pos: Vec3,
                 children![
                     (Mesh3d(fx.proj_needle_sheath.clone()), MeshMaterial3d(look.halo.clone()), Transform::default()),
                     (Mesh3d(fx.ring.clone()), MeshMaterial3d(look.ring.clone()), needle_collar_transform()),
-                    glow,
                 ],
             ));
         }
@@ -2967,11 +2966,19 @@ pub fn spawn_enemy_projectile(commands: &mut Commands, fx: &FxAssets, pos: Vec3,
                 children![
                     (Mesh3d(fx.proj_orb_mesh.clone()), MeshMaterial3d(look.halo.clone()), Transform::from_scale(Vec3::splat(1.75))),
                     (Mesh3d(fx.ring.clone()), MeshMaterial3d(look.ring.clone()), Transform::from_scale(Vec3::new(1.85, 0.55, 1.85)).with_rotation(Quat::from_rotation_x(0.7))),
-                    glow,
                 ],
             ));
         }
     }
+    root.with_children(|c| {
+        let mut light = c.spawn(glow);
+        // Boss volleys fire up to ~19 bolts at once: on the light-capped
+        // platforms (WebGL2 / Android) they must count against the budget.
+        // Desktop is uncapped and keeps every bolt's glow at any distance.
+        if crate::perf::IS_MOBILE_OR_WEB {
+            light.insert(CullableLight::for_range(6.0));
+        }
+    });
     root.id()
 }
 
