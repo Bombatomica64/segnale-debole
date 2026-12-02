@@ -25,6 +25,8 @@ use tracing::{error, info, trace, warn};
 use crate::{MeshPipeline, RenderViewLightProbes};
 
 pub(crate) mod gpu;
+// SEGNALE PATCH: retained GPU-clustering buffers; see the module docs.
+mod segnale_patch;
 
 // NOTE: this must be kept in sync with the same constants in
 // `mesh_view_types.wesl`.
@@ -253,6 +255,9 @@ pub struct ViewClusterBindings {
     n_indices: usize,
     n_offsets: usize,
     buffers: ViewClusterBuffers,
+    /// SEGNALE PATCH: when set, these GPU-clustering buffers are bound instead
+    /// of `buffers` (which stays empty). See `segnale_patch.rs`.
+    segnale_retained: Option<segnale_patch::RetainedGpuClusterBuffers>,
 }
 
 pub fn init_global_clusterable_object_meta(
@@ -591,6 +596,7 @@ impl ViewClusterBindings {
             n_indices: 0,
             n_offsets: 0,
             buffers: ViewClusterBuffers::new(buffer_binding_type),
+            segnale_retained: None,
         }
     }
 
@@ -761,6 +767,10 @@ impl ViewClusterBindings {
     }
 
     pub fn clusterable_object_index_lists_binding(&self) -> Option<BindingResource<'_>> {
+        // SEGNALE PATCH: retained GPU-clustering buffers.
+        if let Some(retained) = &self.segnale_retained {
+            return Some(retained.index_lists_binding());
+        }
         match &self.buffers {
             ViewClusterBuffers::Uniform {
                 clusterable_object_index_lists,
@@ -774,6 +784,10 @@ impl ViewClusterBindings {
     }
 
     pub fn offsets_and_counts_binding(&self) -> Option<BindingResource<'_>> {
+        // SEGNALE PATCH: retained GPU-clustering buffers.
+        if let Some(retained) = &self.segnale_retained {
+            return Some(retained.offsets_and_counts_binding());
+        }
         match &self.buffers {
             ViewClusterBuffers::Uniform {
                 cluster_offsets_and_counts,

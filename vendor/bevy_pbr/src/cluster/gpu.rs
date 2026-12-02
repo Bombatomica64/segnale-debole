@@ -103,8 +103,9 @@ use tracing::{error, trace, warn};
 
 use crate::{
     cluster::{
-        GpuClusterOffsetAndCounts, GpuClusterOffsetsAndCountsStorage,
-        GpuClusterableObjectIndexListsStorage, ViewClusterBuffers,
+        // SEGNALE PATCH: `segnale_patch` added, `ViewClusterBuffers` now unused.
+        segnale_patch, GpuClusterOffsetAndCounts, GpuClusterOffsetsAndCountsStorage,
+        GpuClusterableObjectIndexListsStorage,
     },
     decal::clustered::{DecalsBuffer, RenderClusteredDecal, RenderClusteredDecals},
     gpu_clustering_is_enabled, ExtractedClusterConfig, GlobalClusterableObjectMeta,
@@ -803,22 +804,37 @@ pub struct ViewGpuClusteringPipelineIds {
 /// The render command building system that performs GPU clustering on each
 /// view.
 fn cluster_on_gpu(
+    // SEGNALE PATCH: the upstream query nested in a pair with the view's
+    // `ViewClusterBindings`.
     view_query: ViewQuery<(
-        &MainEntity,
-        Option<&ViewGpuClusteringBuffers>,
-        Option<&ViewGpuClusteringPipelineIds>,
-        Option<&ViewClusteringDummyTexture>,
-        Option<&ViewClusteringBindGroups>,
-        Option<&ViewLightProbesUniformOffset>,
-        Option<&ViewLightsUniformOffset>,
-        Option<&ViewUniformOffset>,
-        Option<&ExtractedClusterConfig>,
+        (
+            &MainEntity,
+            Option<&ViewGpuClusteringBuffers>,
+            Option<&ViewGpuClusteringPipelineIds>,
+            Option<&ViewClusteringDummyTexture>,
+            Option<&ViewClusteringBindGroups>,
+            Option<&ViewLightProbesUniformOffset>,
+            Option<&ViewLightsUniformOffset>,
+            Option<&ViewUniformOffset>,
+            Option<&ExtractedClusterConfig>,
+        ),
+        Option<&ViewClusterBindings>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     clustering_mesh_buffers: Res<GpuClusteringMeshBuffers>,
     render_view_clustering_readback_data: Res<RenderViewClusteringReadbackData>,
     mut render_context: RenderContext,
 ) {
+    // SEGNALE PATCH: zero the retained buffers before anything can read them
+    // this frame (and before any early return), exactly as upstream's fresh
+    // per-frame buffers start out zeroed.
+    let (view_query, segnale_view_cluster_bindings) = view_query.into_inner();
+    if let Some(retained) =
+        segnale_view_cluster_bindings.and_then(ViewClusterBindings::segnale_retained)
+    {
+        retained.clear(render_context.command_encoder());
+    }
+
     let (
         view_main_entity,
         Some(view_gpu_clustering_buffers),
@@ -829,7 +845,7 @@ fn cluster_on_gpu(
         Some(view_lights_uniform_offset),
         Some(view_uniform_offset),
         Some(extracted_cluster_config),
-    ) = view_query.into_inner()
+    ) = view_query
     else {
         trace!("Failed to match view query; not clustering");
         return;
@@ -1224,10 +1240,11 @@ fn prepare_clustering_bind_groups(
 
     // Create separate bind groups for each view.
     for (view_entity, view_gpu_clustering_buffers, view_cluster_bindings) in &views_query {
-        let ViewClusterBuffers::Storage {
-            clusterable_object_index_lists: ref maybe_clusterable_object_index_lists,
-            cluster_offsets_and_counts: ref maybe_cluster_offsets_and_counts,
-        } = view_cluster_bindings.buffers
+        // SEGNALE PATCH: upstream matched `ViewClusterBuffers::Storage` here and
+        // bound both buffers whole; `gpu_clustering_bindings` still does that
+        // for them and binds retained buffers at exactly the upstream size.
+        let Some((clusterable_object_index_lists, cluster_offsets_and_counts)) =
+            view_cluster_bindings.gpu_clustering_bindings()
         else {
             continue;
         };
@@ -1236,16 +1253,12 @@ fn prepare_clustering_bind_groups(
             Some(z_slices_buffer),
             Some(cluster_metadata_buffer),
             Some(scratchpad_offsets_and_counts_buffer),
-            Some(clusterable_object_index_lists),
-            Some(cluster_offsets_and_counts),
         ) = (
             view_gpu_clustering_buffers.z_slices_buffer.buffer(),
             view_gpu_clustering_buffers.cluster_metadata_buffer.buffer(),
             view_gpu_clustering_buffers
                 .scratchpad_offsets_and_counts_buffer
                 .buffer(),
-            maybe_clusterable_object_index_lists.buffer(),
-            maybe_cluster_offsets_and_counts.buffer(),
         )
         else {
             continue;
@@ -1304,7 +1317,7 @@ fn prepare_clustering_bind_groups(
             // ClusterableObjectIndexLists;
             BindGroupEntry {
                 binding: 1,
-                resource: clusterable_object_index_lists.as_entire_binding(),
+                resource: clusterable_object_index_lists.clone(),
             },
             // @group(0) @binding(2) var<storage> clustered_lights:
             // ClusteredLights;
@@ -1343,7 +1356,7 @@ fn prepare_clustering_bind_groups(
             // offsets_and_counts: ClusterOffsetsAndCounts;
             BindGroupEntry {
                 binding: 7,
-                resource: cluster_offsets_and_counts.as_entire_binding(),
+                resource: cluster_offsets_and_counts.clone(),
             },
         );
 
@@ -1352,7 +1365,7 @@ fn prepare_clustering_bind_groups(
             // offsets_and_counts: ClusterOffsetsAndCounts;
             BindGroupEntry {
                 binding: 7,
-                resource: cluster_offsets_and_counts.as_entire_binding(),
+                resource: cluster_offsets_and_counts.clone(),
             },
         );
         clustering_bind_group_entries_populate_pass.push(
@@ -1369,7 +1382,7 @@ fn prepare_clustering_bind_groups(
             // offsets_and_counts: ClusterOffsetsAndCounts;
             BindGroupEntry {
                 binding: 0,
-                resource: cluster_offsets_and_counts.as_entire_binding(),
+                resource: cluster_offsets_and_counts.clone(),
             },
             // @group(0) @binding(1) var<uniform> lights: Lights;
             BindGroupEntry {
@@ -1603,12 +1616,14 @@ pub fn extract_clusters_for_gpu_clustering(
 /// views.
 pub(crate) fn prepare_clusters_for_gpu_clustering(
     mut commands: Commands,
-    views_query: Query<(
+    mut views_query: Query<(
         Entity,
         &MainEntity,
         &ExtractedClusterConfig,
         Option<&RenderViewLightProbes<EnvironmentMapLight>>,
         Option<&RenderViewLightProbes<IrradianceVolume>>,
+        // SEGNALE PATCH: last frame's bindings, reused by the retained path.
+        Option<&mut ViewClusterBindings>,
     )>,
     render_clustered_decals: Res<RenderClusteredDecals>,
     render_device: Res<RenderDevice>,
@@ -1634,8 +1649,14 @@ pub(crate) fn prepare_clusters_for_gpu_clustering(
         extracted_cluster_config,
         maybe_environment_maps,
         maybe_irradiance_volumes,
-    ) in &views_query
+        segnale_existing_view_cluster_bindings,
+    ) in &mut views_query
     {
+        // SEGNALE PATCH: the zero-filled CPU arrays are only built on the
+        // upstream path (`SEGNALE_CLUSTER_REALLOC=1`). `new` and `clear` on
+        // empty storage buffers don't allocate.
+        let segnale_realloc = segnale_patch::cluster_realloc_ab();
+
         // Allocate the cluster array.
         let mut view_clusters_bindings =
             ViewClusterBindings::new(BufferBindingType::Storage { read_only: false });
@@ -1643,7 +1664,9 @@ pub(crate) fn prepare_clusters_for_gpu_clustering(
         let cluster_count = extracted_cluster_config.dimensions.x as usize
             * extracted_cluster_config.dimensions.y as usize
             * extracted_cluster_config.dimensions.z as usize;
-        view_clusters_bindings.reserve_clusters(cluster_count);
+        if segnale_realloc {
+            view_clusters_bindings.reserve_clusters(cluster_count);
+        }
 
         all_view_main_entities.insert(*view_main_entity);
 
@@ -1709,18 +1732,39 @@ pub(crate) fn prepare_clusters_for_gpu_clustering(
         }
 
         // Make room for the appropriate number of indices.
-        view_clusters_bindings
-            .reserve_indices(view_clustering_buffer_size_data.max_index_list_capacity);
-        view_clusters_bindings.write_buffers(render_device, &render_queue);
+        // SEGNALE PATCH: upstream path only.
+        if segnale_realloc {
+            view_clusters_bindings
+                .reserve_indices(view_clustering_buffer_size_data.max_index_list_capacity);
+            view_clusters_bindings.write_buffers(render_device, &render_queue);
+        }
 
         // Allocate scratchpad offsets and counts.
         view_gpu_clustering_buffers
             .scratchpad_offsets_and_counts_buffer
             .add_multiple(cluster_count);
 
-        commands
-            .entity(view_entity)
-            .insert((view_clusters_bindings, view_gpu_clustering_buffers));
+        // SEGNALE PATCH begin: the retained path updates last frame's buffers in
+        // place (growing them if needed) and only inserts bindings for new views.
+        if segnale_realloc {
+            commands
+                .entity(view_entity)
+                .insert((view_clusters_bindings, view_gpu_clustering_buffers));
+        } else {
+            let mut view_entity_commands = commands.entity(view_entity);
+            view_entity_commands.insert(view_gpu_clustering_buffers);
+            if let Some(new_view_cluster_bindings) =
+                segnale_patch::prepare_retained_view_cluster_bindings(
+                    segnale_existing_view_cluster_bindings,
+                    render_device,
+                    cluster_count,
+                    view_clustering_buffer_size_data.max_index_list_capacity,
+                )
+            {
+                view_entity_commands.insert(new_view_cluster_bindings);
+            }
+        }
+        // SEGNALE PATCH end
     }
 
     // Clear out clustering allocations corresponding to views that don't exist
