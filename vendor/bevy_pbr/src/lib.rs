@@ -297,13 +297,16 @@ impl Plugin for PbrPlugin {
                 render_app
                     .world_mut()
                     .insert_resource(Bluenoise { texture: handle });
-                render_app.add_systems(
-                    Render,
-                    strip_no_copy_depth_prepass_texture
-                        .in_set(RenderSystems::PrepareResources)
-                        .after(bevy_core_pipeline::core_3d::prepare_prepass_textures),
-                );
             }
+        }
+
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                Render,
+                strip_no_copy_depth_prepass_texture
+                    .in_set(RenderSystems::PrepareResources)
+                    .after(bevy_core_pipeline::core_3d::prepare_prepass_textures),
+            );
         }
 
         let has_area_light_luts = app
@@ -517,6 +520,11 @@ pub fn area_light_luts_placeholder() -> Image {
 #[extract_app(RenderApp)]
 pub struct NoDepthPrepassCopy;
 
+/// Clears `ViewPrepassTextures::depth` on `NoDepthPrepassCopy` views so
+/// `bevy_core_pipeline` skips the per-frame MSAA depth copy. Note: upstream
+/// `prepare_prepass_textures` still allocates the cached texture before this
+/// runs (avoids vendoring `bevy_core_pipeline`; `NoDepthPrepassCopy` is
+/// desktop-only, while mobile skips `DepthPrepass` entirely).
 fn strip_no_copy_depth_prepass_texture(
     mut views: Query<
         &mut bevy_core_pipeline::prepass::ViewPrepassTextures,
