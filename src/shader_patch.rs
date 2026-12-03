@@ -96,6 +96,12 @@ mod tests {
     /// patch silently stops applying after a Bevy upgrade.
     #[test]
     fn anchor_matches_locked_bevy_pbr() {
+        // Patched in from `vendor/` (`[patch.crates-io]`): cargo never fetches the registry copy.
+        let vendored = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/bevy_pbr/src/render/pbr_lighting.wesl");
+        if let Ok(source) = std::fs::read_to_string(vendored) {
+            assert!(patch_point_light(&source).is_some(), "vendored bevy_pbr: point_light anchor changed");
+            return;
+        }
         let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock")).expect("Cargo.lock");
         let version = lock
             .split("[[package]]")
