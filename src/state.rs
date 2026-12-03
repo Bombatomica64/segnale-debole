@@ -24,6 +24,10 @@ pub const FINAL_FLOOR: u32 = 5;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AppState {
+    /// Render builds only: the startup "compiling shaders" screen that warms
+    /// every gameplay pipeline before the menu opens (`warmup.rs`). Headless
+    /// apps never enter it and start in `MainMenu`.
+    CompilingShaders,
     #[default]
     MainMenu,
     Playing,
