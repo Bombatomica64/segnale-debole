@@ -167,12 +167,12 @@ impl MeshBatch {
             return Vec::new();
         }
         let mut buckets: std::collections::BTreeMap<(i32, i32), Vec<[u32; 3]>> = std::collections::BTreeMap::new();
-        for tri in self.indices.chunks_exact(3) {
+        for &tri in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (self.positions[tri[0] as usize], self.positions[tri[1] as usize], self.positions[tri[2] as usize]);
             let cx = (a[0] + b[0] + c[0]) * (1.0 / 3.0);
             let cz = (a[2] + b[2] + c[2]) * (1.0 / 3.0);
             let key = ((cx / chunk_size).floor() as i32, (cz / chunk_size).floor() as i32);
-            buckets.entry(key).or_default().push([tri[0], tri[1], tri[2]]);
+            buckets.entry(key).or_default().push(tri);
         }
         let mut remap = vec![0u32; self.positions.len()];
         let mut stamp = vec![0u32; self.positions.len()];
