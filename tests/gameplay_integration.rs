@@ -3617,19 +3617,28 @@ fn architecture_batches_are_static_rt_ready_and_hazards_flow() {
     for _ in 0..3 {
         let g = grid(&app);
         let theme = app.world().resource::<GameAssets>().theme_for_floor(g.floor).clone();
-        // Trim + accent are two static batches each (no per-prop entities).
+        // Heavy static batches (trim, walls) split into 24 m spatial chunks for
+        // frustum culling while small batches (accent, floors, lamps) stay one
+        // entity each (never per-prop entities).
         let mut q = app.world_mut().query_filtered::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>), With<LevelBatch>>();
         let batches: Vec<(Handle<Mesh>, AssetId<StandardMaterial>)> = q.iter(app.world()).map(|(m, mat)| (m.0.clone(), mat.0.id())).collect();
-        assert!(batches.len() <= 16, "floor {}: {} level batches", g.floor, batches.len());
+        assert!(batches.len() <= 96, "floor {}: {} level batches", g.floor, batches.len());
         for (slot, id) in [("trim", theme.trim.id()), ("accent", theme.accent_emissive.id())] {
             let mine: Vec<_> = batches.iter().filter(|(_, m)| *m == id).collect();
-            assert_eq!(mine.len(), 1, "floor {}: one {slot} batch", g.floor);
-            let meshes = app.world().resource::<Assets<Mesh>>();
-            let mesh = meshes.get(&mine[0].0).expect("batch mesh");
-            assert!(rt_mesh_convertible(mesh), "{slot} batch converts for Solari");
-            let tris = mesh.indices().unwrap().len() / 3;
             if slot == "accent" {
-                assert!(tris * 8 < MAX_EMISSIVE_TRIANGLES, "floor {}: {tris} emissive accent triangles", g.floor);
+                assert_eq!(mine.len(), 1, "floor {}: one {slot} batch", g.floor);
+            } else {
+                assert!(!mine.is_empty(), "floor {}: at least one {slot} chunk", g.floor);
+            }
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            let mut total_tris = 0usize;
+            for (handle, _) in &mine {
+                let mesh = meshes.get(handle).expect("batch mesh");
+                assert!(rt_mesh_convertible(mesh), "{slot} batch converts for Solari");
+                total_tris += mesh.indices().unwrap().len() / 3;
+            }
+            if slot == "accent" {
+                assert!(total_tris * 8 < MAX_EMISSIVE_TRIANGLES, "floor {}: {total_tris} emissive accent triangles", g.floor);
             }
         }
         // Hazard flow animates the shared lava + accent materials in place.

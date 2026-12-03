@@ -414,7 +414,42 @@ pub fn new_run_player(chip: StarterChip, yaw: f32) -> Player {
     p
 }
 
-fn spawn_player(commands: &mut Commands, grid: &LevelGrid, chip: StarterChip, settings: &UserSettings, msaa: bevy::render::view::Msaa) {
+/// Desktop A/B switch: `SEGNALE_NO_PREPASS=1` disables the early-Z depth
+/// prepass on the world camera.
+pub const NO_PREPASS_ENV: &str = "SEGNALE_NO_PREPASS";
+
+/// Whether the world camera uses an early-Z-only [`bevy::core_pipeline::prepass::DepthPrepass`]
+/// (with [`bevy::pbr::NoDepthPrepassCopy`] so Bevy skips the unused full-screen
+/// MSAA depth texture copy). Enabled on desktop raster builds; skipped under
+/// Solari ray tracing (which installs its own `DeferredPrepass`) and on
+/// mobile/WebGL2 builds until verified per-target.
+pub fn world_depth_prepass_enabled(is_mobile_or_web: bool, raytracing: bool, env_override: Option<&str>) -> bool {
+    if is_mobile_or_web || raytracing {
+        return false;
+    }
+    !matches!(env_override.map(str::trim), Some(v) if v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Process-level [`world_depth_prepass_enabled`] check (honours [`NO_PREPASS_ENV`] on desktop).
+pub fn world_depth_prepass_in_process(raytracing: bool) -> bool {
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    {
+        world_depth_prepass_enabled(true, raytracing, None)
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        world_depth_prepass_enabled(crate::perf::IS_MOBILE_OR_WEB, raytracing, std::env::var(NO_PREPASS_ENV).ok().as_deref())
+    }
+}
+
+fn spawn_player(
+    commands: &mut Commands,
+    grid: &LevelGrid,
+    chip: StarterChip,
+    settings: &UserSettings,
+    msaa: bevy::render::view::Msaa,
+    depth_prepass: bool,
+) {
     let pos = grid.spawn_world();
     commands
         .spawn((
@@ -423,7 +458,7 @@ fn spawn_player(commands: &mut Commands, grid: &LevelGrid, chip: StarterChip, se
             Visibility::default(),
         ))
         .with_children(|p| {
-            p.spawn((
+            let mut cam = p.spawn((
                 PlayerCamera,
                 Camera3d::default(),
                 msaa,
@@ -436,6 +471,9 @@ fn spawn_player(commands: &mut Commands, grid: &LevelGrid, chip: StarterChip, se
                 theme_fog(grid.floor),
                 Transform::from_xyz(0.0, PLAYER_EYE_HEIGHT, 0.0),
             ));
+            if depth_prepass {
+                cam.insert((bevy::core_pipeline::prepass::DepthPrepass, bevy::pbr::NoDepthPrepassCopy));
+            }
         });
 }
 
@@ -457,6 +495,7 @@ fn ensure_player(
     loadout: Option<Res<RunLoadout>>,
     store: Option<Res<ProfileStore>>,
     render_msaa: Option<Res<crate::perf::RenderMsaa>>,
+    raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
     players: Query<(), With<Player>>,
 ) {
     if let Some(grid) = grid
@@ -464,7 +503,8 @@ fn ensure_player(
     {
         let chip = loadout.map(|l| l.chip).unwrap_or_default();
         let msaa = render_msaa.map(|m| m.0).unwrap_or_default();
-        spawn_player(&mut commands, &grid, chip, &live_settings(store.as_deref()), msaa);
+        let rt = raytracing.is_some_and(|r| r.0);
+        spawn_player(&mut commands, &grid, chip, &live_settings(store.as_deref()), msaa, world_depth_prepass_in_process(rt));
     }
 }
 
@@ -2060,5 +2100,15 @@ mod tests {
         let a = aim_friction_target_angle(Some(&grid), eye, east, std::iter::once((Vec3::new(20.0, 1.6, 6.8), 0.5))).unwrap();
         assert!(a > 0.0 && a < AIM_FRICTION_CONE_RAD, "{a}");
         assert!(aim_friction_scale(a, 0.4) > 0.8 && aim_friction_scale(a, 0.4) < 1.0);
+    }
+
+    #[test]
+    fn world_depth_prepass_policy_respects_platform_rt_and_env() {
+        assert!(world_depth_prepass_enabled(false, false, None));
+        assert!(world_depth_prepass_enabled(false, false, Some("0")));
+        assert!(!world_depth_prepass_enabled(false, false, Some("1")));
+        assert!(!world_depth_prepass_enabled(false, false, Some(" true ")));
+        assert!(!world_depth_prepass_enabled(true, false, None));
+        assert!(!world_depth_prepass_enabled(false, true, None));
     }
 }

@@ -373,6 +373,7 @@ pub fn check_views_need_specialization(
             Has<DepthPrepass>,
             Has<MotionVectorPrepass>,
             Has<DeferredPrepass>,
+            Has<NoDepthPrepassCopy>,
         ),
         Option<&ScreenSpaceTransmission>,
         Has<TemporalJitter>,
@@ -400,7 +401,13 @@ pub fn check_views_need_specialization(
         (tonemapping, dither),
         shadow_filter_method,
         ssao,
-        (normal_prepass, depth_prepass, motion_vector_prepass, deferred_prepass),
+        (
+            normal_prepass,
+            depth_prepass,
+            motion_vector_prepass,
+            deferred_prepass,
+            no_depth_prepass_copy,
+        ),
         transmission,
         temporal_jitter,
         projection,
@@ -418,7 +425,9 @@ pub fn check_views_need_specialization(
             view_key |= MeshPipelineKey::NORMAL_PREPASS;
         }
 
-        if depth_prepass {
+        // SEGNALE PATCH: omit DEPTH_PREPASS bind-group/shader key when
+        // `NoDepthPrepassCopy` cleared `ViewPrepassTextures::depth`.
+        if depth_prepass && !no_depth_prepass_copy {
             view_key |= MeshPipelineKey::DEPTH_PREPASS;
         }
 
