@@ -216,12 +216,13 @@ impl PropHits {
 /// Shared prop meshes + materials (built once at startup).
 #[derive(Resource, Clone)]
 pub struct PropAssets {
-    pub desk_top: Handle<Mesh>,
-    pub desk_leg: Handle<Mesh>,
+    pub crt_desk: Handle<Mesh>,
     pub crt_body: Handle<Mesh>,
     pub plate: Handle<Mesh>,
-    pub chassis: Handle<Mesh>,
-    pub vent_cap: Handle<Mesh>,
+    pub ups_chassis: Handle<Mesh>,
+    pub ups_amber: Handle<Mesh>,
+    pub ups_red: Handle<Mesh>,
+    pub ups_cells: Handle<Mesh>,
     pub desk_mat: Handle<StandardMaterial>,
     pub crt_mat: Handle<StandardMaterial>,
     pub screen_mat: Handle<StandardMaterial>,
@@ -250,15 +251,49 @@ pub fn prop_meshes() -> [Mesh; 6] {
 }
 
 fn create_prop_assets(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let [desk_top, desk_leg, crt_body, plate, chassis, vent_cap] = prop_meshes().map(|m| meshes.add(m));
+    let [desk_top, desk_leg, crt_body, plate, chassis, vent_cap] = prop_meshes();
+    let tf = |t: Vec3, s: Vec3, roll: f32| Transform::from_translation(t).with_scale(s).with_rotation(Quat::from_rotation_z(roll));
+
+    // Bake rigid same-material parts once so each CRT spawns 3 entities (was 6)
+    // and each UPS rack spawns 5 entities (was 19).
+    let mut crt_desk_b = crate::mesh_batch::MeshBatch::new();
+    crt_desk_b.append(&desk_top, &tf(Vec3::new(0.0, 0.86, 0.25), Vec3::ONE, 0.0));
+    for x in [-0.62, 0.62] {
+        crt_desk_b.append(&desk_leg, &tf(Vec3::new(x, 0.42, 0.21), Vec3::ONE, 0.0));
+    }
+    crt_desk_b.append(&plate, &tf(Vec3::new(0.5, 0.915, 0.3), Vec3::new(0.36, 0.03, 0.16), 0.0));
+
+    let mut ups_chassis_b = crate::mesh_batch::MeshBatch::new();
+    ups_chassis_b.append(&chassis, &tf(Vec3::new(0.0, 1.05, 0.24), Vec3::ONE, 0.0));
+    ups_chassis_b.append(&vent_cap, &tf(Vec3::new(0.0, 2.14, 0.26), Vec3::ONE, 0.0));
+    let mut ups_amber_b = crate::mesh_batch::MeshBatch::new();
+    let mut ups_red_b = crate::mesh_batch::MeshBatch::new();
+    for y in [1.9, 0.22] {
+        for i in 0..6 {
+            let x = -0.4 + i as f32 * 0.16;
+            let p_tf = tf(Vec3::new(x, y, 0.495), Vec3::new(0.07, 0.15, 0.03), 0.6);
+            if i % 2 == 0 {
+                ups_amber_b.append(&plate, &p_tf);
+            } else {
+                ups_red_b.append(&plate, &p_tf);
+            }
+        }
+    }
+    let mut ups_cells_b = crate::mesh_batch::MeshBatch::new();
+    for i in 0..4 {
+        let x = -0.33 + i as f32 * 0.22;
+        ups_cells_b.append(&plate, &tf(Vec3::new(x, 1.05, 0.49), Vec3::new(0.16, 0.9, 0.04), 0.0));
+    }
+
     let emissive = |base: Color, e: LinearRgba| StandardMaterial { base_color: base, emissive: e, perceptual_roughness: 0.4, ..default() };
     commands.insert_resource(PropAssets {
-        desk_top,
-        desk_leg,
-        crt_body,
-        plate,
-        chassis,
-        vent_cap,
+        crt_desk: meshes.add(crt_desk_b.build().expect("crt desk")),
+        crt_body: meshes.add(crt_body),
+        plate: meshes.add(plate),
+        ups_chassis: meshes.add(ups_chassis_b.build().expect("ups chassis")),
+        ups_amber: meshes.add(ups_amber_b.build().expect("ups amber")),
+        ups_red: meshes.add(ups_red_b.build().expect("ups red")),
+        ups_cells: meshes.add(ups_cells_b.build().expect("ups cells")),
         desk_mat: materials.add(StandardMaterial { base_color: Color::srgb(0.13, 0.13, 0.14), metallic: 0.6, perceptual_roughness: 0.55, ..default() }),
         crt_mat: materials.add(StandardMaterial { base_color: Color::srgb(0.52, 0.5, 0.44), perceptual_roughness: 0.82, ..default() }),
         screen_mat: materials.add(emissive(Color::srgb(0.06, 0.3, 0.12), LinearRgba::rgb(0.25, 2.4, 0.7))),
@@ -300,14 +335,9 @@ fn spawn_part(commands: &mut Commands, parent: Entity, (mesh, mat, t, s, roll): 
 pub fn spawn_crt(commands: &mut Commands, a: &PropAssets, face: WallFace) -> Entity {
     let fr = face.frame(0.0);
     let root = commands.spawn((LevelEntity, fr, Visibility::default())).id();
-    spawn_part(commands, root, (a.desk_top.clone(), a.desk_mat.clone(), Vec3::new(0.0, 0.86, 0.25), Vec3::ONE, 0.0));
-    for x in [-0.62, 0.62] {
-        spawn_part(commands, root, (a.desk_leg.clone(), a.desk_mat.clone(), Vec3::new(x, 0.42, 0.21), Vec3::ONE, 0.0));
-    }
+    spawn_part(commands, root, (a.crt_desk.clone(), a.desk_mat.clone(), Vec3::ZERO, Vec3::ONE, 0.0));
     spawn_part(commands, root, (a.crt_body.clone(), a.crt_mat.clone(), Vec3::new(0.0, 1.14, 0.24), Vec3::ONE, 0.0));
     let screen = spawn_part(commands, root, (a.plate.clone(), a.screen_mat.clone(), Vec3::new(0.0, 1.15, 0.47), Vec3::new(0.46, 0.36, 0.02), 0.0));
-    // Keyboard slab beside the monitor.
-    spawn_part(commands, root, (a.plate.clone(), a.desk_mat.clone(), Vec3::new(0.5, 0.915, 0.3), Vec3::new(0.36, 0.03, 0.16), 0.0));
     let bounds = PropBox::on_face(face, 0.0, 0.3, (0.9, 1.4), 0.5);
     commands.entity(root).insert(CrtMonitor { hp: CRT_HP, shattered: false, bounds, screen, normal: face.inward() });
     root
@@ -317,23 +347,13 @@ pub fn spawn_crt(commands: &mut Commands, a: &PropAssets, face: WallFace) -> Ent
 pub fn spawn_ups(commands: &mut Commands, a: &PropAssets, face: WallFace) -> Entity {
     let fr = face.frame(0.0);
     let root = commands.spawn((LevelEntity, fr, Visibility::default())).id();
-    spawn_part(commands, root, (a.chassis.clone(), a.chassis_mat.clone(), Vec3::new(0.0, 1.05, 0.24), Vec3::ONE, 0.0));
-    spawn_part(commands, root, (a.vent_cap.clone(), a.chassis_mat.clone(), Vec3::new(0.0, 2.14, 0.26), Vec3::ONE, 0.0));
-    let mut glow = Vec::with_capacity(17);
-    // Diagonal red / amber hazard stripes, top and bottom bands.
-    for y in [1.9, 0.22] {
-        for i in 0..6 {
-            let mat = if i % 2 == 0 { a.amber_mat.clone() } else { a.red_mat.clone() };
-            let x = -0.4 + i as f32 * 0.16;
-            glow.push(spawn_part(commands, root, (a.plate.clone(), mat, Vec3::new(x, y, 0.495), Vec3::new(0.07, 0.15, 0.03), 0.6)));
-        }
-    }
-    // Four pulsing lithium cells.
-    for i in 0..4 {
-        let x = -0.33 + i as f32 * 0.22;
-        glow.push(spawn_part(commands, root, (a.plate.clone(), a.cell_mat.clone(), Vec3::new(x, 1.05, 0.49), Vec3::new(0.16, 0.9, 0.04), 0.0)));
-    }
-    glow.push(spawn_part(commands, root, (a.plate.clone(), a.led_mat.clone(), Vec3::new(0.0, 1.68, 0.5), Vec3::new(0.8, 0.04, 0.02), 0.0)));
+    spawn_part(commands, root, (a.ups_chassis.clone(), a.chassis_mat.clone(), Vec3::ZERO, Vec3::ONE, 0.0));
+    let glow = vec![
+        spawn_part(commands, root, (a.ups_amber.clone(), a.amber_mat.clone(), Vec3::ZERO, Vec3::ONE, 0.0)),
+        spawn_part(commands, root, (a.ups_red.clone(), a.red_mat.clone(), Vec3::ZERO, Vec3::ONE, 0.0)),
+        spawn_part(commands, root, (a.ups_cells.clone(), a.cell_mat.clone(), Vec3::ZERO, Vec3::ONE, 0.0)),
+        spawn_part(commands, root, (a.plate.clone(), a.led_mat.clone(), Vec3::new(0.0, 1.68, 0.5), Vec3::new(0.8, 0.04, 0.02), 0.0)),
+    ];
     let bounds = PropBox::on_face(face, 0.0, 0.52, (0.0, 2.18), 0.53);
     commands.entity(root).insert(UpsRack {
         hp: UPS_HP,

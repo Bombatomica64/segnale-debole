@@ -157,6 +157,61 @@ impl MeshBatch {
                 .with_inserted_indices(Indices::U32(self.indices)),
         )
     }
+
+    /// Partition world-space triangles into XZ spatial chunks of size `chunk_size`
+    /// so each chunk gets a tight local AABB for frustum culling. Positions are
+    /// translated relative to each chunk's center `origin` (spawn the returned
+    /// mesh with `Transform::from_translation(origin)`).
+    pub fn split_into_chunks(self, chunk_size: f32) -> Vec<(Vec3, Mesh)> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let mut buckets: std::collections::BTreeMap<(i32, i32), Vec<[u32; 3]>> = std::collections::BTreeMap::new();
+        for tri in self.indices.chunks_exact(3) {
+            let (a, b, c) = (self.positions[tri[0] as usize], self.positions[tri[1] as usize], self.positions[tri[2] as usize]);
+            let cx = (a[0] + b[0] + c[0]) * (1.0 / 3.0);
+            let cz = (a[2] + b[2] + c[2]) * (1.0 / 3.0);
+            let key = ((cx / chunk_size).floor() as i32, (cz / chunk_size).floor() as i32);
+            buckets.entry(key).or_default().push([tri[0], tri[1], tri[2]]);
+        }
+        let mut remap = vec![0u32; self.positions.len()];
+        let mut stamp = vec![0u32; self.positions.len()];
+        let mut gen_id = 0u32;
+        let mut out = Vec::with_capacity(buckets.len());
+        for ((gx, gz), tris) in buckets {
+            gen_id = gen_id.wrapping_add(1);
+            if gen_id == 0 {
+                stamp.fill(0);
+                gen_id = 1;
+            }
+            let origin = Vec3::new((gx as f32 + 0.5) * chunk_size, 0.0, (gz as f32 + 0.5) * chunk_size);
+            let mut positions = Vec::new();
+            let mut normals = Vec::new();
+            let mut uvs = Vec::new();
+            let mut indices = Vec::with_capacity(tris.len() * 3);
+            for tri in tris {
+                for v in tri {
+                    let vi = v as usize;
+                    if stamp[vi] != gen_id {
+                        stamp[vi] = gen_id;
+                        remap[vi] = positions.len() as u32;
+                        let p = self.positions[vi];
+                        positions.push([p[0] - origin.x, p[1] - origin.y, p[2] - origin.z]);
+                        normals.push(self.normals[vi]);
+                        uvs.push(self.uvs[vi]);
+                    }
+                    indices.push(remap[vi]);
+                }
+            }
+            let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+                .with_inserted_indices(Indices::U32(indices));
+            out.push((origin, mesh));
+        }
+        out
+    }
 }
 
 /// One [`MeshBatch`] per material, in first-use order.
@@ -209,6 +264,27 @@ impl MaterialBatches {
     /// Bake every non-empty batch: `(combined mesh, material)` pairs.
     pub fn finish(self, meshes: &mut Assets<Mesh>) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
         self.batches.into_iter().filter_map(|(mat, b)| b.build().map(|m| (meshes.add(m), mat))).collect()
+    }
+
+    /// Bake every non-empty batch, splitting heavy batches (`vertex_count >= min_vertices`)
+    /// into `chunk_size` m XZ spatial chunks while keeping small batches as one draw call.
+    pub fn finish_chunked(
+        self,
+        meshes: &mut Assets<Mesh>,
+        chunk_size: f32,
+        min_vertices: usize,
+    ) -> Vec<(Vec3, Handle<Mesh>, Handle<StandardMaterial>)> {
+        let mut out = Vec::new();
+        for (mat, b) in self.batches {
+            if chunk_size > 0.0 && b.vertex_count() >= min_vertices {
+                for (origin, mesh) in b.split_into_chunks(chunk_size) {
+                    out.push((origin, meshes.add(mesh), mat.clone()));
+                }
+            } else if let Some(mesh) = b.build() {
+                out.push((Vec3::ZERO, meshes.add(mesh), mat));
+            }
+        }
+        out
     }
 }
 
@@ -365,5 +441,29 @@ mod tests {
             let v = Vec3::from(vn);
             assert!(v.is_finite() && (v.length() - 1.0).abs() < 1e-4, "invalid normal {v}");
         }
+    }
+
+    #[test]
+    fn split_into_chunks_preserves_triangles_and_world_positions() {
+        let src = Mesh::from(Cuboid::new(2.0, 2.0, 2.0));
+        let mut b = MeshBatch::new();
+        let centers = [Vec3::new(4.0, 1.0, 4.0), Vec3::new(30.0, 1.0, 4.0), Vec3::new(30.0, 1.0, 30.0)];
+        for &c in &centers {
+            b.append(&src, &Transform::from_translation(c));
+        }
+        let orig_tris = b.triangle_count();
+        let chunks = b.split_into_chunks(24.0);
+        assert_eq!(chunks.len(), 3);
+        let mut total_tris = 0;
+        for (origin, mesh) in &chunks {
+            let idx = mesh.indices().unwrap();
+            total_tris += idx.len() / 3;
+            let pos = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+            for &p in pos {
+                let w = *origin + Vec3::from(p);
+                assert!(centers.iter().any(|&c| (w - c).abs().max_element() <= 1.001), "chunked vertex {w} drifted");
+            }
+        }
+        assert_eq!(total_tris, orig_tris);
     }
 }

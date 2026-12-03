@@ -2826,6 +2826,8 @@ enum HudText {
 enum HudBox {
     DamageFlash,
     DeadZoneFrame,
+    /// Four thin non-overlapping edge strips for the Dead Zone border (avoids a second full-screen quad).
+    DeadZoneEdge,
     /// Glowing rail of the top-left floor strip (mode / state colored).
     FloorRail,
     /// Glowing underline of the status line.
@@ -3242,14 +3244,17 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
     let root = commands.spawn((DespawnOnExit(AppState::Playing), abs_full())).id();
 
     // Dead Zone: a thin dark-red edge frame + barely-there tint. The real
-    // static lives on the 3D phone's OLED screen.
-    commands.spawn((
-        ChildOf(root),
-        HudBox::DeadZoneFrame,
-        Node { border: UiRect::all(Val::Px(4.0)), ..abs_full() },
-        BorderColor::all(Color::NONE),
-        BackgroundColor(Color::NONE),
-    ));
+    // static lives on the 3D phone's OLED screen. Draw the 4 px border as four
+    // non-overlapping edge strips instead of a second full-screen bordered quad.
+    commands.spawn((ChildOf(root), HudBox::DeadZoneFrame, abs_full(), BackgroundColor(Color::NONE)));
+    for edge in [
+        Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), height: Val::Px(4.0), ..default() },
+        Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), bottom: Val::Px(0.0), height: Val::Px(4.0), ..default() },
+        Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(4.0), bottom: Val::Px(4.0), width: Val::Px(4.0), ..default() },
+        Node { position_type: PositionType::Absolute, right: Val::Px(0.0), top: Val::Px(4.0), bottom: Val::Px(4.0), width: Val::Px(4.0), ..default() },
+    ] {
+        commands.spawn((ChildOf(root), HudBox::DeadZoneEdge, edge, BackgroundColor(Color::NONE)));
+    }
     // Damage flash overlay.
     commands.spawn((ChildOf(root), HudBox::DamageFlash, abs_full(), BackgroundColor(Color::NONE)));
 
@@ -4390,10 +4395,16 @@ fn update_hud_boxes(
             HudBox::DeadZoneFrame => {
                 if signal.in_dead_zone {
                     let strength = if signal.bars == 0 { 1.0 } else { 0.6 };
-                    set_border(BorderColor::all(Color::srgba(0.55, 0.03, 0.03, strength * (0.4 + 0.2 * (t * 3.0).sin()))));
                     set_bg(&mut bg, Color::srgba(0.4, 0.0, 0.0, 0.03 * strength));
                 } else {
-                    set_border(BorderColor::all(Color::NONE));
+                    set_bg(&mut bg, Color::NONE);
+                }
+            }
+            HudBox::DeadZoneEdge => {
+                if signal.in_dead_zone {
+                    let strength = if signal.bars == 0 { 1.0 } else { 0.6 };
+                    set_bg(&mut bg, Color::srgba(0.55, 0.03, 0.03, strength * (0.4 + 0.2 * (t * 3.0).sin())));
+                } else {
                     set_bg(&mut bg, Color::NONE);
                 }
             }

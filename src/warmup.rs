@@ -641,22 +641,30 @@ pub fn boot_progress(shown: f32, peak_pending: usize, pending: usize) -> f32 {
 }
 
 /// Cameras and loading UI of [`AppState::CompilingShaders`].
-fn enter_boot(mut commands: Commands, msaa: Option<Res<crate::perf::RenderMsaa>>, tex: Option<Res<crate::ui_kit::UiKitTextures>>) {
+fn enter_boot(
+    mut commands: Commands,
+    msaa: Option<Res<crate::perf::RenderMsaa>>,
+    raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
+    tex: Option<Res<crate::ui_kit::UiKitTextures>>,
+) {
     use crate::ui_kit::{ACID_DARK, ACID_GREEN, INK_BLACK};
     let msaa = msaa.map(|m| m.0).unwrap_or_default();
+    let rt = raytracing.is_some_and(|r| r.0);
     let scope = DespawnOnExit(AppState::CompilingShaders);
     // Same view keys as `player::spawn_player`'s PlayerCamera (Camera3d, MSAA,
-    // perspective) and `weapons::spawn_viewmodels`' OverlayCamera.
-    let world_camera = commands
-        .spawn((
-            scope.clone(),
-            Camera3d::default(),
-            Camera { order: -1, clear_color: ClearColorConfig::Custom(INK_BLACK), ..default() },
-            msaa,
-            Projection::Perspective(PerspectiveProjection { near: 0.05, far: 400.0, ..default() }),
-            Transform::default(),
-        ))
-        .id();
+    // perspective, optional early-Z depth prepass) and `weapons::spawn_viewmodels`' OverlayCamera.
+    let mut world_cam = commands.spawn((
+        scope.clone(),
+        Camera3d::default(),
+        Camera { order: -1, clear_color: ClearColorConfig::Custom(INK_BLACK), ..default() },
+        msaa,
+        Projection::Perspective(PerspectiveProjection { near: 0.05, far: 400.0, ..default() }),
+        Transform::default(),
+    ));
+    if crate::player::world_depth_prepass_in_process(rt) {
+        world_cam.insert((bevy::core_pipeline::prepass::DepthPrepass, bevy::pbr::NoDepthPrepassCopy));
+    }
+    let world_camera = world_cam.id();
     commands.spawn((
         scope.clone(),
         Camera3d::default(),

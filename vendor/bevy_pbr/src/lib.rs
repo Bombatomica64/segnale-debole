@@ -245,6 +245,7 @@ impl Plugin for PbrPlugin {
                 ScatteringMediumPlugin,
                 AtmospherePlugin,
                 GpuClusteringPlugin,
+                bevy_render::extract_component::ExtractComponentPlugin::<NoDepthPrepassCopy>::default(),
             ));
 
         #[cfg(feature = "bevy_gltf")]
@@ -296,6 +297,12 @@ impl Plugin for PbrPlugin {
                 render_app
                     .world_mut()
                     .insert_resource(Bluenoise { texture: handle });
+                render_app.add_systems(
+                    Render,
+                    strip_no_copy_depth_prepass_texture
+                        .in_set(RenderSystems::PrepareResources)
+                        .after(bevy_core_pipeline::core_3d::prepare_prepass_textures),
+                );
             }
         }
 
@@ -491,6 +498,33 @@ pub fn area_light_luts_placeholder() -> Image {
         }),
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         copy_on_resize: false,
+    }
+}
+
+/// SEGNALE PATCH: marker component on a [`bevy_core_pipeline::prepass::DepthPrepass`]
+/// camera that wants early-Z depth prepass without copying or binding
+/// `depth_prepass_texture`.
+///
+/// Upstream `bevy_core_pipeline::prepass::node` copies the entire MSAA depth
+/// attachment (`copy_texture_to_texture`, ~16 MB at 1080p / ~66 MB at 4K) into
+/// `ViewPrepassTextures::depth` every frame so deferred/contact-shadow shaders
+/// can sample it. When no shader reads `depth_prepass_texture`, clearing
+/// `ViewPrepassTextures::depth` after `prepare_prepass_textures` and omitting
+/// `MeshPipelineKey::DEPTH_PREPASS` on the main-pass view key keeps full
+/// early-Z depth rejection (`CompareFunction::GreaterEqual` against
+/// `ViewDepthStencilTexture`) while eliminating the per-frame depth copy.
+#[derive(Component, bevy_render::extract_component::ExtractComponent, Clone, Copy, Default, Debug)]
+#[extract_app(RenderApp)]
+pub struct NoDepthPrepassCopy;
+
+fn strip_no_copy_depth_prepass_texture(
+    mut views: Query<
+        &mut bevy_core_pipeline::prepass::ViewPrepassTextures,
+        With<NoDepthPrepassCopy>,
+    >,
+) {
+    for mut tex in &mut views {
+        tex.depth = None;
     }
 }
 

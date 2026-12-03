@@ -1433,9 +1433,33 @@ impl LevelSourceMeshes {
     }
 }
 
-/// Static level geometry batched per material (one entity per material).
+/// Static level geometry batched per material (heavy batches chunked spatially for frustum culling).
 #[derive(Component)]
 pub struct LevelBatch;
+
+/// Default XZ chunk size (m) for heavy static level batches (override or set
+/// `0` via `SEGNALE_CHUNK_SIZE` on native builds for A/B testing).
+pub const DEFAULT_LEVEL_CHUNK_SIZE: f32 = 24.0;
+/// Only split batches with at least this many vertices so small material
+/// batches (floors, lamps, accents) stay one draw call while the heavy
+/// trim (~288k verts) and wall (~52k verts) meshes frustum-cull cleanly.
+pub const LEVEL_CHUNK_MIN_VERTICES: usize = 16_000;
+
+/// Effective spatial chunk size for static level geometry (`0.0` = unchunked).
+pub fn level_chunk_size() -> f32 {
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    {
+        DEFAULT_LEVEL_CHUNK_SIZE
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        std::env::var("SEGNALE_CHUNK_SIZE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(DEFAULT_LEVEL_CHUNK_SIZE)
+    }
+}
 
 fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAssets, meshes: &mut Assets<Mesh>) {
     let theme = FloorTheme::for_floor(g.floor).spec();
@@ -1601,8 +1625,8 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
     batches.merge(&a.lamp, arch.lamp);
 
     spawn_signal_tower(commands, g, assets, a, &src, &mut batches);
-    for (mesh, mat) in batches.finish(meshes) {
-        commands.spawn((LevelEntity, LevelBatch, Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY));
+    for (origin, mesh, mat) in batches.finish_chunked(meshes, level_chunk_size(), LEVEL_CHUNK_MIN_VERTICES) {
+        commands.spawn((LevelEntity, LevelBatch, Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(origin)));
     }
     for &j in &g.jammers {
         spawn_jammer(commands, g, assets, &src, meshes, j);
