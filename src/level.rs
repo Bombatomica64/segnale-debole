@@ -1446,10 +1446,13 @@ pub const DEFAULT_LEVEL_CHUNK_SIZE: f32 = 24.0;
 pub const LEVEL_CHUNK_MIN_VERTICES: usize = 16_000;
 
 /// Effective spatial chunk size for static level geometry (`0.0` = unchunked).
+/// Desktop raster builds chunk heavy batches (`>= LEVEL_CHUNK_MIN_VERTICES`)
+/// for frustum culling alongside the early-Z depth prepass; mobile/WebGL2 stays
+/// unchunked to minimize per-entity CPU overhead.
 pub fn level_chunk_size() -> f32 {
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     {
-        DEFAULT_LEVEL_CHUNK_SIZE
+        0.0
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     {
