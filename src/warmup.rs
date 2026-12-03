@@ -715,6 +715,7 @@ fn enter_boot(mut commands: Commands, msaa: Option<Res<crate::perf::RenderMsaa>>
 fn run_boot(
     mut commands: Commands,
     boot: Option<ResMut<BootCompile>>,
+    patches: Option<Res<crate::shader_patch::ShaderPatchesReady>>,
     catalog: WarmCatalogParam,
     (meshes, materials): (Res<Assets<Mesh>>, Res<Assets<StandardMaterial>>),
     (probe, time): (Res<PipelineProbe>, Res<Time<Real>>),
@@ -723,6 +724,9 @@ fn run_boot(
     mut labels: Query<&mut Text, With<BootProgressLabel>>,
 ) {
     let Some(mut boot) = boot else { return };
+    if patches.is_some_and(|p| !p.0) {
+        return;
+    }
     if boot.arm_frames > 0 {
         boot.arm_frames -= 1;
         return;
