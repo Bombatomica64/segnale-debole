@@ -1,5 +1,18 @@
-//! GPU pipeline warm-up at floor load.
+//! GPU pipeline warm-up: a "compiling shaders" screen at startup, then a
+//! safety-net pass at every floor load.
 //!
+//! Startup ([`AppState::CompilingShaders`], render builds only): before the
+//! main menu, a loading screen with a progress bar compiles every pipeline
+//! gameplay can need, like the shader-compilation step of big PC / mobile
+//! games. Bevy has no "compile everything" call (a pipeline is specialized
+//! from mesh layout x material key x camera the first time it is drawn), so
+//! the screen draws the whole [`WarmCatalog`] once, out of sight, through two
+//! cameras that mirror the gameplay ones (the player camera and the weapon
+//! overlay camera), and opens the menu when the [`PipelineCache`] has nothing
+//! left to compile (or after [`BOOT_TIMEOUT_SECS`]). Driver shader caches make
+//! later launches much shorter (a fresh Android install: ~1 s).
+//!
+//! Floor load:
 //! Bevy specializes (and compiles) a render pipeline the first time a mesh
 //! layout x material key x view combination is *drawn*. Without a warm-up the
 //! first Ping Scan (additive beams / diamonds on the overlay camera), the first
@@ -65,6 +78,8 @@ pub const ARM_FRAMES: u32 = 3;
 pub const MIN_RENDER_FRAMES: u32 = 3;
 /// Hard cap on the gallery's lifetime.
 pub const WARMUP_TIMEOUT_SECS: f32 = 3.0;
+/// Hard cap on the startup compile screen (the menu opens anyway).
+pub const BOOT_TIMEOUT_SECS: f32 = 60.0;
 /// Camera-space depth of the gallery *behind* the camera (cameras look down
 /// -Z): far past both near planes (0.05 world, 0.01 overlay).
 pub const GALLERY_DEPTH: f32 = 1.0;
@@ -443,10 +458,10 @@ pub enum WarmupEnd {
 
 /// Whether a gallery alive for `render_frames` render frames and
 /// `elapsed_secs`, with `pending` pipelines still compiling, can go.
-pub fn warmup_end(render_frames: u32, pending: usize, elapsed_secs: f32) -> Option<WarmupEnd> {
+pub fn warmup_end(render_frames: u32, pending: usize, elapsed_secs: f32, timeout_secs: f32) -> Option<WarmupEnd> {
     if render_frames >= MIN_RENDER_FRAMES && pending == 0 {
         Some(WarmupEnd::Compiled)
-    } else if elapsed_secs >= WARMUP_TIMEOUT_SECS {
+    } else if elapsed_secs >= timeout_secs {
         Some(WarmupEnd::TimedOut)
     } else {
         None
@@ -588,12 +603,166 @@ fn finish_warmup(
     let elapsed = time.elapsed_secs_f64() - run.started_secs;
     let pending = probe.pending();
     let gone = !galleries.contains(run.root);
-    if !gone && warmup_end(probe.frames().wrapping_sub(run.start_frame), pending, elapsed as f32).is_none() {
+    if !gone && warmup_end(probe.frames().wrapping_sub(run.start_frame), pending, elapsed as f32, WARMUP_TIMEOUT_SECS).is_none() {
         return;
     }
     commands.entity(run.root).try_despawn();
     info!("PIPELINE_WARMUP floor={} entities={} ms={:.0} pending_at_end={}", run.floor, run.entities, elapsed * 1000.0, pending);
     st.phase = WarmupPhase::Idle;
+}
+
+// ---------------------------------------------------------------------------
+// Startup compile screen
+// ---------------------------------------------------------------------------
+
+#[derive(Component)]
+struct BootProgressBar;
+
+#[derive(Component)]
+struct BootProgressLabel;
+
+/// Startup compile screen state.
+#[derive(Resource)]
+struct BootCompile {
+    /// Mirrors the player camera; the gallery hangs under it.
+    world_camera: Entity,
+    arm_frames: u32,
+    run: Option<RunningWarmup>,
+    /// Most pipelines seen waiting at once (the progress bar's 100%).
+    peak_pending: usize,
+    shown: f32,
+}
+
+/// Progress of the compile screen in `[0, 1]`: never goes backwards, even when
+/// late specializations raise the waiting count.
+pub fn boot_progress(shown: f32, peak_pending: usize, pending: usize) -> f32 {
+    let now = if peak_pending == 0 { 0.0 } else { 1.0 - pending.min(peak_pending) as f32 / peak_pending as f32 };
+    shown.max(now).clamp(0.0, 1.0)
+}
+
+/// Cameras and loading UI of [`AppState::CompilingShaders`].
+fn enter_boot(mut commands: Commands, msaa: Option<Res<crate::perf::RenderMsaa>>, tex: Option<Res<crate::ui_kit::UiKitTextures>>) {
+    use crate::ui_kit::{ACID_DARK, ACID_GREEN, INK_BLACK};
+    let msaa = msaa.map(|m| m.0).unwrap_or_default();
+    let scope = DespawnOnExit(AppState::CompilingShaders);
+    // Same view keys as `player::spawn_player`'s PlayerCamera (Camera3d, MSAA,
+    // perspective) and `weapons::spawn_viewmodels`' OverlayCamera.
+    let world_camera = commands
+        .spawn((
+            scope.clone(),
+            Camera3d::default(),
+            Camera { order: -1, clear_color: ClearColorConfig::Custom(INK_BLACK), ..default() },
+            msaa,
+            Projection::Perspective(PerspectiveProjection { near: 0.05, far: 400.0, ..default() }),
+            Transform::default(),
+        ))
+        .id();
+    commands.spawn((
+        scope.clone(),
+        Camera3d::default(),
+        Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
+        msaa,
+        Projection::Perspective(PerspectiveProjection { near: 0.01, far: 400.0, ..default() }),
+        overlay_layer(),
+        bevy::light::cluster::ClusterConfig::Single,
+        Transform::default(),
+    ));
+    // UI on top, drawing no 3D layer.
+    commands.spawn((
+        scope.clone(),
+        Camera3d::default(),
+        Camera { order: 2, clear_color: ClearColorConfig::None, ..default() },
+        msaa,
+        RenderLayers::none(),
+        IsDefaultUiCamera,
+    ));
+    let root = crate::ui_kit::punk_screen_root(&mut commands, AppState::CompilingShaders, tex.as_deref(), INK_BLACK, 0.35);
+    let column = commands
+        .spawn((
+            ChildOf(root),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(14.0),
+                ..default()
+            },
+        ))
+        .id();
+    commands.spawn((ChildOf(column), crate::hud::text("SEGNALE DEBOLE", 44.0, Color::WHITE)));
+    commands.spawn((ChildOf(column), crate::hud::text("COMPILING SHADERS", 18.0, ACID_GREEN)));
+    let track = commands
+        .spawn((
+            ChildOf(column),
+            Node { width: Val::Percent(42.0), height: Val::Px(10.0), ..default() },
+            BackgroundColor(ACID_DARK),
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(track),
+        BootProgressBar,
+        Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
+        BackgroundColor(ACID_GREEN),
+    ));
+    commands.spawn((ChildOf(column), BootProgressLabel, crate::hud::text("0%", 14.0, ACID_GREEN)));
+    commands.insert_resource(BootCompile { world_camera, arm_frames: ARM_FRAMES, run: None, peak_pending: 0, shown: 0.0 });
+}
+
+/// Draws the catalog once, tracks the compile and opens the menu when done.
+#[allow(clippy::too_many_arguments)]
+fn run_boot(
+    mut commands: Commands,
+    boot: Option<ResMut<BootCompile>>,
+    catalog: WarmCatalogParam,
+    (meshes, materials): (Res<Assets<Mesh>>, Res<Assets<StandardMaterial>>),
+    (probe, time): (Res<PipelineProbe>, Res<Time<Real>>),
+    mut next: ResMut<NextState<AppState>>,
+    mut bars: Query<&mut Node, With<BootProgressBar>>,
+    mut labels: Query<&mut Text, With<BootProgressLabel>>,
+) {
+    let Some(mut boot) = boot else { return };
+    if boot.arm_frames > 0 {
+        boot.arm_frames -= 1;
+        return;
+    }
+    let Some(run) = &boot.run else {
+        let mut gallery = dedup_combos(&catalog.catalog().combos(), &meshes, &materials);
+        gallery.truncate(MAX_GALLERY_ENTITIES);
+        let root = spawn_gallery(&mut commands, boot.world_camera, &gallery);
+        boot.run = Some(RunningWarmup {
+            root,
+            floor: 0,
+            entities: gallery.len(),
+            started_secs: time.elapsed_secs_f64(),
+            start_frame: probe.frames(),
+        });
+        return;
+    };
+    let (entities, started, start_frame) = (run.entities, run.started_secs, run.start_frame);
+    let pending = probe.pending();
+    boot.peak_pending = boot.peak_pending.max(pending);
+    let frames = probe.frames().wrapping_sub(start_frame);
+    let progress = if frames >= MIN_RENDER_FRAMES { boot_progress(boot.shown, boot.peak_pending, pending) } else { 0.0 };
+    boot.shown = progress;
+    for mut node in &mut bars {
+        node.width = Val::Percent(100.0 * progress);
+    }
+    for mut text in &mut labels {
+        text.0 = format!("{:.0}%", 100.0 * progress);
+    }
+    let elapsed = time.elapsed_secs_f64() - started;
+    if let Some(end) = warmup_end(frames, pending, elapsed as f32, BOOT_TIMEOUT_SECS) {
+        info!("PIPELINE_WARMUP floor=boot entities={entities} ms={:.0} pending_at_end={pending} end={end:?}", elapsed * 1000.0);
+        commands.remove_resource::<BootCompile>();
+        next.set(AppState::MainMenu);
+    }
+}
+
+/// Ray tracing (Solari) skips the compile screen, like the floor warm-up.
+fn skip_boot(mut next: ResMut<NextState<AppState>>) {
+    next.set(AppState::MainMenu);
 }
 
 /// Render-side probe + main-world gallery driver (render builds only).
@@ -613,6 +782,17 @@ impl Plugin for PipelineWarmupPlugin {
         // Finish before start: a gallery is never judged on the frame it spawns.
         app.insert_resource(probe)
             .init_resource::<WarmupState>()
+            // Render builds open on the compile screen instead of the menu.
+            .insert_state(AppState::CompilingShaders)
+            .add_systems(OnEnter(AppState::CompilingShaders), enter_boot)
+            .add_systems(
+                Update,
+                (
+                    run_boot.run_if(not(crate::raytracing::rt_active)),
+                    skip_boot.run_if(crate::raytracing::rt_active),
+                )
+                    .run_if(in_state(AppState::CompilingShaders)),
+            )
             .add_systems(Update, (finish_warmup, start_warmup).chain().run_if(not(crate::raytracing::rt_active)));
     }
 }
@@ -639,14 +819,26 @@ mod tests {
     #[test]
     fn warmup_waits_for_render_frames_then_pending_zero_with_hard_timeout() {
         // Too early: the pipelines were not even queued yet.
-        assert_eq!(warmup_end(0, 0, 0.0), None);
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES - 1, 0, 0.5), None);
+        assert_eq!(warmup_end(0, 0, 0.0, WARMUP_TIMEOUT_SECS), None);
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES - 1, 0, 0.5, WARMUP_TIMEOUT_SECS), None);
         // Still compiling.
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, 1.0), None);
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES, 0, 0.1), Some(WarmupEnd::Compiled));
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::TimedOut));
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, 1.0, WARMUP_TIMEOUT_SECS), None);
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES, 0, 0.1, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::Compiled));
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, WARMUP_TIMEOUT_SECS, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::TimedOut));
         // A stalled renderer (no render frames) still times out.
-        assert_eq!(warmup_end(0, 0, WARMUP_TIMEOUT_SECS + 1.0), Some(WarmupEnd::TimedOut));
+        assert_eq!(warmup_end(0, 0, WARMUP_TIMEOUT_SECS + 1.0, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::TimedOut));
+        // The startup screen has its own, longer budget.
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, WARMUP_TIMEOUT_SECS + 1.0, BOOT_TIMEOUT_SECS), None);
+    }
+
+    #[test]
+    fn boot_progress_fills_and_never_goes_backwards() {
+        assert_eq!(boot_progress(0.0, 0, 0), 0.0);
+        assert_eq!(boot_progress(0.0, 10, 10), 0.0);
+        assert!((boot_progress(0.0, 10, 5) - 0.5).abs() < 1e-6);
+        assert_eq!(boot_progress(0.0, 10, 0), 1.0);
+        // A late burst of specializations does not rewind the bar.
+        assert!((boot_progress(0.7, 20, 15) - 0.7).abs() < 1e-6);
     }
 
     #[test]
