@@ -135,3 +135,11 @@ opt-level = "s"
 lto = "fat"
 panic = "abort"
 strip = "none"
+
+# Vendored bevy_pbr 0.20.1 with a CPU optimization of the GPU-clustering buffer
+# upload: per-view cluster buffers are retained across frames and zeroed on the
+# GPU instead of being rebuilt (~384 KiB per camera) on the CPU every frame.
+# `vendor/bevy_pbr/src/cluster/segnale_patch.rs` documents every difference from
+# upstream and the `SEGNALE_CLUSTER_REALLOC=1` A/B switch (native only).
+[patch.crates-io]
+bevy_pbr = { path = "vendor/bevy_pbr" }
