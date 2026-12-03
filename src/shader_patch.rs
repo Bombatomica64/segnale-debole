@@ -8,9 +8,10 @@
 //! register pressure (especially on tiled mobile GPUs) and executing redundant
 //! work on every fragment.
 //!
-//! When ray tracing (Solari) is inactive, [`ShaderPatchPlugin`] patches four
-//! embedded WESL modules once at startup (disable with `SEGNALE_NO_LEAN_PBR=1`
-//! on native builds for A/B comparison):
+//! When ray tracing (Solari) is inactive, [`ShaderPatchPlugin`] patches five
+//! embedded WESL modules once at startup (`pbr_lighting.wesl` plus the four
+//! lean modules below; disable the lean four with `SEGNALE_NO_LEAN_PBR=1` on
+//! native builds for A/B comparison):
 //!
 //! 1. `pbr.wesl`: skips `apply_decals(&pbr_input)` (zero clustered decals ->
 //!    eliminates a redundant cluster lookup, 3rd normal normalize, and decal
@@ -369,6 +370,9 @@ fn apply_pbr_lighting(
         }
     }
 "#;
+    // Uses gamma 2.0 (`sqrt(x)^2 == x`) instead of stock 2.2: preserves the
+    // non-negative base color and shifts only the sub-LSB dither curve
+    // (measured 4K RMSE ~5e-4).
     let deband_repl = r#"    let g = sqrt(max(output_color.rgb, vec3<f32>(0.0)));
     let gd = max(g + screen_space_dither(pbr_input.frag_coord.xy), vec3<f32>(0.0));
     output_color = vec4(gd * gd, output_color.a);
@@ -399,13 +403,29 @@ fn lean_pbr_enabled_in_process() -> bool {
     }
 }
 
+/// Maximum `Update` ticks [`ShaderPatchPlugin`] waits for an embedded shader
+/// handle to load before warning and releasing [`ShaderPatchesReady`].
+pub const MAX_PATCH_WAIT_FRAMES: u32 = 60;
+
+/// Signals that [`ShaderPatchPlugin`] has finished patching (or timed out
+/// waiting for) all expected embedded shaders, so boot pipeline warm-up never
+/// compiles pipelines twice against unpatched then patched WESL.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShaderPatchesReady(pub bool);
+
+struct ShaderSlot {
+    handle: Handle<Shader>,
+    path: &'static str,
+    patch: fn(&str) -> Option<String>,
+    lean_only: bool,
+    done: bool,
+    applied: bool,
+}
+
 #[derive(Resource)]
 struct ShaderPatchState {
-    lighting: Handle<Shader>,
-    pbr: Handle<Shader>,
-    pbr_fragment: Handle<Shader>,
-    pbr_functions: Handle<Shader>,
-    tonemapping: Handle<Shader>,
+    slots: [ShaderSlot; 5],
+    wait_frames: u32,
     done: bool,
 }
 
@@ -416,14 +436,19 @@ impl Plugin for ShaderPatchPlugin {
     fn build(&self, app: &mut App) {
         let Some(server) = app.world().get_resource::<AssetServer>() else { return };
         let state = ShaderPatchState {
-            lighting: server.load(PBR_LIGHTING_PATH),
-            pbr: server.load(PBR_PATH),
-            pbr_fragment: server.load(PBR_FRAGMENT_PATH),
-            pbr_functions: server.load(PBR_FUNCTIONS_PATH),
-            tonemapping: server.load(TONEMAPPING_PATH),
+            slots: [
+                ShaderSlot { handle: server.load(PBR_LIGHTING_PATH), path: PBR_LIGHTING_PATH, patch: patch_point_light, lean_only: false, done: false, applied: false },
+                ShaderSlot { handle: server.load(PBR_PATH), path: PBR_PATH, patch: patch_pbr_lean, lean_only: true, done: false, applied: false },
+                ShaderSlot { handle: server.load(PBR_FRAGMENT_PATH), path: PBR_FRAGMENT_PATH, patch: patch_pbr_fragment_lean, lean_only: true, done: false, applied: false },
+                ShaderSlot { handle: server.load(PBR_FUNCTIONS_PATH), path: PBR_FUNCTIONS_PATH, patch: patch_pbr_functions_lean, lean_only: true, done: false, applied: false },
+                ShaderSlot { handle: server.load(TONEMAPPING_PATH), path: TONEMAPPING_PATH, patch: patch_tonemapping_lean, lean_only: true, done: false, applied: false },
+            ],
+            wait_frames: 0,
             done: false,
         };
-        app.insert_resource(state).add_systems(Update, apply_patch.run_if(|s: Res<ShaderPatchState>| !s.done));
+        app.insert_resource(ShaderPatchesReady(false))
+            .insert_resource(state)
+            .add_systems(Update, apply_patch.run_if(|s: Res<ShaderPatchState>| !s.done));
     }
 }
 
@@ -444,39 +469,43 @@ fn patch_one(shaders: &mut Assets<Shader>, handle: &Handle<Shader>, patch: fn(&s
 
 fn apply_patch(
     mut state: ResMut<ShaderPatchState>,
+    mut ready: ResMut<ShaderPatchesReady>,
     shaders: Option<ResMut<Assets<Shader>>>,
     raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
 ) {
     let Some(mut shaders) = shaders else {
         state.done = true;
+        ready.0 = true;
         return;
     };
     let use_lean = lean_pbr_enabled_in_process() && !raytracing.is_some_and(|r| r.0);
-    if use_lean {
-        if shaders.get(&state.lighting).is_none()
-            || shaders.get(&state.pbr).is_none()
-            || shaders.get(&state.pbr_fragment).is_none()
-            || shaders.get(&state.pbr_functions).is_none()
-            || shaders.get(&state.tonemapping).is_none()
-        {
+    let mut pending = 0usize;
+    for slot in &mut state.slots {
+        if slot.done || (slot.lean_only && !use_lean) {
+            slot.done = true;
+            continue;
+        }
+        if shaders.get(&slot.handle).is_none() {
+            pending += 1;
+            continue;
+        }
+        slot.done = true;
+        slot.applied = patch_one(&mut shaders, &slot.handle, slot.patch, slot.path);
+        if !slot.lean_only && slot.applied {
+            info!("shader_patch: point_light skips out-of-range lights");
+        }
+    }
+    if pending > 0 {
+        state.wait_frames += 1;
+        if state.wait_frames < MAX_PATCH_WAIT_FRAMES {
             return;
         }
-    } else if shaders.get(&state.lighting).is_none() {
-        return;
+        let missing: Vec<&str> = state.slots.iter().filter(|s| !s.done).map(|s| s.path).collect();
+        warn!("shader_patch: timed out after {} frames waiting for {missing:?}", state.wait_frames);
     }
     state.done = true;
-
-    if patch_one(&mut shaders, &state.lighting, patch_point_light, PBR_LIGHTING_PATH) {
-        info!("shader_patch: point_light skips out-of-range lights");
-    }
-    if !use_lean {
-        return;
-    }
-    let ok_pbr = patch_one(&mut shaders, &state.pbr, patch_pbr_lean, PBR_PATH);
-    let ok_frag = patch_one(&mut shaders, &state.pbr_fragment, patch_pbr_fragment_lean, PBR_FRAGMENT_PATH);
-    let ok_fns = patch_one(&mut shaders, &state.pbr_functions, patch_pbr_functions_lean, PBR_FUNCTIONS_PATH);
-    let ok_tm = patch_one(&mut shaders, &state.tonemapping, patch_tonemapping_lean, TONEMAPPING_PATH);
-    if ok_pbr && ok_frag && ok_fns && ok_tm {
+    ready.0 = true;
+    if use_lean && state.slots.iter().filter(|s| s.lean_only).all(|s| s.applied) {
         info!("shader_patch: lean forward PBR + fast fog/deband active");
     }
 }
@@ -563,5 +592,44 @@ mod tests {
         let tm = read_registry_shader("bevy_core_pipeline", "src/tonemapping.wesl");
         let tm_patched = patch_tonemapping_lean(&tm).expect("tonemapping.wesl anchor changed");
         assert!(patch_tonemapping_lean(&tm_patched).is_none(), "tonemapping.wesl patch must be idempotent");
+    }
+
+    #[test]
+    fn independent_patching_and_missing_handle_timeout() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Shader>>();
+        let lighting_h = app.world_mut().resource_mut::<Assets<Shader>>().add(Shader {
+            source: Source::Wesl(SAMPLE.into()),
+            ..Shader::from_wgsl("", PBR_LIGHTING_PATH)
+        });
+        let missing = Handle::<Shader>::default();
+        app.insert_resource(ShaderPatchesReady(false))
+            .insert_resource(ShaderPatchState {
+                slots: [
+                    ShaderSlot { handle: lighting_h.clone(), path: PBR_LIGHTING_PATH, patch: patch_point_light, lean_only: false, done: false, applied: false },
+                    ShaderSlot { handle: missing.clone(), path: PBR_PATH, patch: patch_pbr_lean, lean_only: true, done: false, applied: false },
+                    ShaderSlot { handle: missing.clone(), path: PBR_FRAGMENT_PATH, patch: patch_pbr_fragment_lean, lean_only: true, done: false, applied: false },
+                    ShaderSlot { handle: missing.clone(), path: PBR_FUNCTIONS_PATH, patch: patch_pbr_functions_lean, lean_only: true, done: false, applied: false },
+                    ShaderSlot { handle: missing, path: TONEMAPPING_PATH, patch: patch_tonemapping_lean, lean_only: true, done: false, applied: false },
+                ],
+                wait_frames: 0,
+                done: false,
+            })
+            .add_systems(Update, apply_patch.run_if(|s: Res<ShaderPatchState>| !s.done));
+
+        // First update patches `lighting_h` immediately even while the other handles never load.
+        app.update();
+        let patched_src = match &app.world().resource::<Assets<Shader>>().get(&lighting_h).unwrap().source {
+            Source::Wesl(s) => s.as_ref(),
+            _ => panic!("expected Wesl"),
+        };
+        assert!(patched_src.contains(EARLY_OUT), "loaded handle must patch without waiting on missing handles");
+        assert!(!app.world().resource::<ShaderPatchesReady>().0);
+
+        for _ in 1..MAX_PATCH_WAIT_FRAMES {
+            app.update();
+        }
+        assert!(app.world().resource::<ShaderPatchesReady>().0, "must release ready after timeout");
+        assert!(app.world().resource::<ShaderPatchState>().done);
     }
 }
