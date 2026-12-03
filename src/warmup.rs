@@ -1,4 +1,5 @@
-//! GPU pipeline warm-up at floor load.
+//! GPU pipeline warm-up: once at startup behind the main menu, then at every
+//! floor load.
 //!
 //! Bevy specializes (and compiles) a render pipeline the first time a mesh
 //! layout x material key x view combination is *drawn*. Without a warm-up the
@@ -29,6 +30,15 @@
 //! gallery once nothing is pending (after [`MIN_RENDER_FRAMES`]) or at
 //! [`WARMUP_TIMEOUT_SECS`], and logs one `PIPELINE_WARMUP` line.
 //!
+//! The first gallery is spawned as soon as the app shows the main menu, under
+//! the menu's vista camera ([`MenuSceneCamera`]: same `Camera3d`, MSAA and
+//! perspective projection as the player camera, so the same view keys), on the
+//! vista's render layer. It gets a longer budget ([`MENU_WARMUP_TIMEOUT_SECS`]):
+//! a cold driver cache can take seconds (a first launch on Android measured a
+//! 19 s first floor), and the menu is the cheapest place to spend them. The
+//! per-floor gallery then only finds what the menu could not cover (the
+//! overlay camera's view key, pipelines first seen on a floor).
+//!
 //! `SEGNALE_NO_WARMUP=1` disables it on desktop (A/B runs); the browser and
 //! Android builds have no process environment and always warm up. Skipped
 //! under Solari ray tracing (every mesh entity there joins the RT scene).
@@ -50,6 +60,7 @@ use crate::decals::DecalAssets;
 use crate::enemies::{EnemyAssets, EnemyKind, EnemyPart};
 use crate::fx::{overlay_layer, FxAssets, OVERLAY_LAYER};
 use crate::level::{LevelEntity, LevelGrid};
+use crate::menu_scene::{MenuSceneCamera, MENU_SCENE_LAYER};
 use crate::player::PlayerCamera;
 use crate::state::AppState;
 use crate::weapons::{BoltAssets, ParryAssets, PickupAssets, RocketAssets};
@@ -65,6 +76,8 @@ pub const ARM_FRAMES: u32 = 3;
 pub const MIN_RENDER_FRAMES: u32 = 3;
 /// Hard cap on the gallery's lifetime.
 pub const WARMUP_TIMEOUT_SECS: f32 = 3.0;
+/// Hard cap on the main-menu gallery's lifetime (no gameplay waits on it).
+pub const MENU_WARMUP_TIMEOUT_SECS: f32 = 30.0;
 /// Camera-space depth of the gallery *behind* the camera (cameras look down
 /// -Z): far past both near planes (0.05 world, 0.01 overlay).
 pub const GALLERY_DEPTH: f32 = 1.0;
@@ -412,9 +425,22 @@ pub fn gallery_transform() -> Transform {
     Transform::from_xyz(0.0, 0.0, GALLERY_DEPTH).with_scale(Vec3::splat(GALLERY_SCALE))
 }
 
+/// Which camera a gallery hangs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GalleryTarget {
+    /// The player camera on a floor: world and overlay layers, torn down with the floor.
+    Floor,
+    /// The main-menu vista camera: every piece on the vista's layer, gone when the menu closes.
+    Menu,
+}
+
 /// Spawn one gallery piece per combo under `camera`; returns the root.
-pub fn spawn_gallery(commands: &mut Commands, camera: Entity, combos: &[WarmCombo]) -> Entity {
-    let root = commands.spawn((WarmupGallery, LevelEntity, ChildOf(camera), gallery_transform(), Visibility::Inherited)).id();
+pub fn spawn_gallery(commands: &mut Commands, camera: Entity, combos: &[WarmCombo], target: GalleryTarget) -> Entity {
+    let root = commands.spawn((WarmupGallery, ChildOf(camera), gallery_transform(), Visibility::Inherited)).id();
+    match target {
+        GalleryTarget::Floor => commands.entity(root).insert(LevelEntity),
+        GalleryTarget::Menu => commands.entity(root).insert(DespawnOnExit(AppState::MainMenu)),
+    };
     for c in combos {
         let mut e = commands.spawn((
             WarmupPiece,
@@ -425,7 +451,9 @@ pub fn spawn_gallery(commands: &mut Commands, camera: Entity, combos: &[WarmComb
             Visibility::Inherited,
             NoFrustumCulling,
         ));
-        if c.layer == WarmLayer::Overlay {
+        if target == GalleryTarget::Menu {
+            e.insert(RenderLayers::layer(MENU_SCENE_LAYER));
+        } else if c.layer == WarmLayer::Overlay {
             e.insert(overlay_layer());
         }
     }
@@ -443,10 +471,10 @@ pub enum WarmupEnd {
 
 /// Whether a gallery alive for `render_frames` render frames and
 /// `elapsed_secs`, with `pending` pipelines still compiling, can go.
-pub fn warmup_end(render_frames: u32, pending: usize, elapsed_secs: f32) -> Option<WarmupEnd> {
+pub fn warmup_end(render_frames: u32, pending: usize, elapsed_secs: f32, timeout_secs: f32) -> Option<WarmupEnd> {
     if render_frames >= MIN_RENDER_FRAMES && pending == 0 {
         Some(WarmupEnd::Compiled)
-    } else if elapsed_secs >= WARMUP_TIMEOUT_SECS {
+    } else if elapsed_secs >= timeout_secs {
         Some(WarmupEnd::TimedOut)
     } else {
         None
@@ -491,7 +519,8 @@ type FloorKey = (u32, u64, u64);
 
 struct RunningWarmup {
     root: Entity,
-    floor: u32,
+    /// `None` for the main-menu gallery.
+    floor: Option<u32>,
     entities: usize,
     started_secs: f64,
     start_frame: u32,
@@ -505,6 +534,9 @@ enum WarmupPhase {
         key: FloorKey,
         frames: u32,
     },
+    ArmingMenu {
+        frames: u32,
+    },
     Running(RunningWarmup),
 }
 
@@ -512,6 +544,8 @@ enum WarmupPhase {
 pub struct WarmupState {
     /// Floor the last gallery was spawned for.
     last: Option<FloorKey>,
+    /// The main-menu gallery ran this process (once is enough: pipelines stay cached).
+    menu_done: bool,
     phase: WarmupPhase,
 }
 
@@ -524,11 +558,15 @@ fn start_warmup(
     app_state: Res<State<AppState>>,
     grid: Option<Res<LevelGrid>>,
     cameras: Query<Entity, With<PlayerCamera>>,
+    menu_cameras: Query<Entity, With<MenuSceneCamera>>,
     scene: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, Option<&RenderLayers>), Without<WarmupPiece>>,
     catalog: WarmCatalogParam,
     (meshes, materials): (Res<Assets<Mesh>>, Res<Assets<StandardMaterial>>),
     (probe, time): (Res<PipelineProbe>, Res<Time<Real>>),
 ) {
+    if start_menu_warmup(&mut commands, &mut st, app_state.get(), menu_cameras.iter().next(), &catalog, &meshes, &materials, &probe, &time) {
+        return;
+    }
     let Some(grid) = grid else {
         st.last = None;
         if matches!(st.phase, WarmupPhase::Arming { .. }) {
@@ -539,7 +577,7 @@ fn start_warmup(
     let key = (grid.floor, grid.seed, grid.run_seed);
     let camera = cameras.iter().next();
     match &mut st.phase {
-        WarmupPhase::Running(_) => {}
+        WarmupPhase::Running(_) | WarmupPhase::ArmingMenu { .. } => {}
         WarmupPhase::Idle => {
             if st.last != Some(key) && *app_state.get() == AppState::Playing && camera.is_some() {
                 st.phase = WarmupPhase::Arming { key, frames: ARM_FRAMES };
@@ -559,17 +597,67 @@ fn start_warmup(
                 }
                 let mut gallery = dedup_combos(&combos, &meshes, &materials);
                 gallery.truncate(MAX_GALLERY_ENTITIES);
-                let root = spawn_gallery(&mut commands, camera, &gallery);
+                let root = spawn_gallery(&mut commands, camera, &gallery, GalleryTarget::Floor);
                 st.last = Some(key);
                 st.phase = WarmupPhase::Running(RunningWarmup {
                     root,
-                    floor: grid.floor,
+                    floor: Some(grid.floor),
                     entities: gallery.len(),
                     started_secs: time.elapsed_secs_f64(),
                     start_frame: probe.frames(),
                 });
             }
         }
+    }
+}
+
+/// The main-menu half of [`start_warmup`]: arms once per process while the
+/// menu vista camera is up, then spawns every catalog combo under it. Returns
+/// `true` while it owns the warm-up state (the floor half must not run).
+#[allow(clippy::too_many_arguments)]
+fn start_menu_warmup(
+    commands: &mut Commands,
+    st: &mut WarmupState,
+    app_state: &AppState,
+    camera: Option<Entity>,
+    catalog: &WarmCatalogParam,
+    meshes: &Assets<Mesh>,
+    materials: &Assets<StandardMaterial>,
+    probe: &PipelineProbe,
+    time: &Time<Real>,
+) -> bool {
+    let in_menu = *app_state == AppState::MainMenu && camera.is_some();
+    match &mut st.phase {
+        WarmupPhase::Idle if in_menu && !st.menu_done => {
+            st.phase = WarmupPhase::ArmingMenu { frames: ARM_FRAMES };
+            true
+        }
+        WarmupPhase::ArmingMenu { .. } if !in_menu => {
+            st.phase = WarmupPhase::Idle;
+            false
+        }
+        WarmupPhase::ArmingMenu { frames } if *frames > 0 => {
+            *frames -= 1;
+            true
+        }
+        WarmupPhase::ArmingMenu { .. } => {
+            let Some(camera) = camera else { return false };
+            // One layer: the vista camera draws everything; pipelines don't depend on render layers.
+            let combos: Vec<WarmCombo> = catalog.catalog().combos().into_iter().map(|c| WarmCombo { layer: WarmLayer::World, ..c }).collect();
+            let mut gallery = dedup_combos(&combos, meshes, materials);
+            gallery.truncate(MAX_GALLERY_ENTITIES);
+            let root = spawn_gallery(commands, camera, &gallery, GalleryTarget::Menu);
+            st.menu_done = true;
+            st.phase = WarmupPhase::Running(RunningWarmup {
+                root,
+                floor: None,
+                entities: gallery.len(),
+                started_secs: time.elapsed_secs_f64(),
+                start_frame: probe.frames(),
+            });
+            true
+        }
+        _ => false,
     }
 }
 
@@ -588,11 +676,13 @@ fn finish_warmup(
     let elapsed = time.elapsed_secs_f64() - run.started_secs;
     let pending = probe.pending();
     let gone = !galleries.contains(run.root);
-    if !gone && warmup_end(probe.frames().wrapping_sub(run.start_frame), pending, elapsed as f32).is_none() {
+    let timeout = if run.floor.is_some() { WARMUP_TIMEOUT_SECS } else { MENU_WARMUP_TIMEOUT_SECS };
+    if !gone && warmup_end(probe.frames().wrapping_sub(run.start_frame), pending, elapsed as f32, timeout).is_none() {
         return;
     }
     commands.entity(run.root).try_despawn();
-    info!("PIPELINE_WARMUP floor={} entities={} ms={:.0} pending_at_end={}", run.floor, run.entities, elapsed * 1000.0, pending);
+    let at = run.floor.map_or_else(|| "menu".to_owned(), |f| f.to_string());
+    info!("PIPELINE_WARMUP floor={at} entities={} ms={:.0} pending_at_end={}", run.entities, elapsed * 1000.0, pending);
     st.phase = WarmupPhase::Idle;
 }
 
@@ -639,14 +729,16 @@ mod tests {
     #[test]
     fn warmup_waits_for_render_frames_then_pending_zero_with_hard_timeout() {
         // Too early: the pipelines were not even queued yet.
-        assert_eq!(warmup_end(0, 0, 0.0), None);
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES - 1, 0, 0.5), None);
+        assert_eq!(warmup_end(0, 0, 0.0, WARMUP_TIMEOUT_SECS), None);
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES - 1, 0, 0.5, WARMUP_TIMEOUT_SECS), None);
         // Still compiling.
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, 1.0), None);
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES, 0, 0.1), Some(WarmupEnd::Compiled));
-        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::TimedOut));
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, 1.0, WARMUP_TIMEOUT_SECS), None);
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES, 0, 0.1, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::Compiled));
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, WARMUP_TIMEOUT_SECS, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::TimedOut));
         // A stalled renderer (no render frames) still times out.
-        assert_eq!(warmup_end(0, 0, WARMUP_TIMEOUT_SECS + 1.0), Some(WarmupEnd::TimedOut));
+        assert_eq!(warmup_end(0, 0, WARMUP_TIMEOUT_SECS + 1.0, WARMUP_TIMEOUT_SECS), Some(WarmupEnd::TimedOut));
+        // The menu gallery outlives the floor budget.
+        assert_eq!(warmup_end(MIN_RENDER_FRAMES + 5, 4, WARMUP_TIMEOUT_SECS + 1.0, MENU_WARMUP_TIMEOUT_SECS), None);
     }
 
     #[test]
@@ -761,7 +853,7 @@ mod tests {
             WarmCombo { mesh: mesh.clone(), material: materials.add(StandardMaterial::default()), layer: WarmLayer::World },
             WarmCombo { mesh, material: materials.add(crate::fx::additive_glow(Color::WHITE, 0.5)), layer: WarmLayer::Overlay },
         ];
-        let root = spawn_gallery(&mut world.commands(), camera, &combos);
+        let root = spawn_gallery(&mut world.commands(), camera, &combos, GalleryTarget::Floor);
         world.flush();
         let tf = *world.get::<Transform>(root).unwrap();
         // Cameras look down -Z: the gallery is behind both near planes, and a
