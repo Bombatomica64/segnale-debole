@@ -46,6 +46,7 @@ pub mod touch_hud;
 pub mod trials;
 pub mod upgrade_art;
 pub mod upgrades;
+pub mod warmup;
 pub mod weapons;
 
 use std::time::Duration;
@@ -122,6 +123,8 @@ impl Plugin for GamePlugin {
         app.insert_resource(store).add_plugins((CoreGameplayPlugin, hud::HudPlugin));
         // Exact-result lighting shortcut in Bevy's PBR shader (render builds only).
         app.add_plugins(shader_patch::ShaderPatchPlugin);
+        // Floor-load GPU pipeline warm-up (`SEGNALE_NO_WARMUP=1` skips it on desktop).
+        app.add_plugins(warmup::PipelineWarmupPlugin);
         // Env-driven dev hooks (PNG screenshot tours, playtest bot) are
         // desktop tooling; Android and wasm32 have no env or `png` feature.
         #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]

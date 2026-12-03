@@ -88,6 +88,11 @@ impl FadeCache {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Every palette built so far (the pipeline warm-up draws each of them).
+    pub fn palettes(&self) -> impl Iterator<Item = &FadePalette> {
+        self.entries.iter().map(|(_, p)| p)
+    }
 }
 
 fn fade_key(color: Color, alpha: f32) -> [u8; 4] {
@@ -267,6 +272,10 @@ pub enum BurstColor {
     Gore,
     Gold,
     Smoke,
+}
+
+impl BurstColor {
+    pub const ALL: [BurstColor; 7] = [BurstColor::Spark, BurstColor::Fire, BurstColor::Cyan, BurstColor::Green, BurstColor::Gore, BurstColor::Gold, BurstColor::Smoke];
 }
 
 impl FxAssets {
