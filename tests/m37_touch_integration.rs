@@ -441,11 +441,15 @@ fn settings_touch_page_switches_with_keys_and_edits_touch_options() {
         }
         step(app, 1);
     };
-    // E (or RB / a tap on the tab) opens the TOUCH CONTROLS page.
+    // E (or RB / a tap on the tab) steps GENERAL -> GRAPHICS -> TOUCH CONTROLS.
+    press(&mut app, KeyCode::KeyE);
+    assert_eq!(*app.world().resource::<SettingsTab>(), SettingsTab::Graphics);
+    // One toggle, RESET, the page tabs.
+    assert_eq!(controls(&mut app), 1 + 1 + SettingsTab::ALL.len(), "graphics page rebuilt");
     press(&mut app, KeyCode::KeyE);
     assert_eq!(*app.world().resource::<SettingsTab>(), SettingsTab::Touch);
-    // Mode pills x3, three knobs x (-/+), two toggles, RESET, two tabs.
-    assert_eq!(controls(&mut app), 3 + 3 * 2 + 2 + 1 + 2, "touch page rebuilt (general had {general})");
+    // Mode pills x3, three knobs x (-/+), two toggles, RESET, the page tabs.
+    assert_eq!(controls(&mut app), 3 + 3 * 2 + 2 + 1 + SettingsTab::ALL.len(), "touch page rebuilt (general had {general})");
     // Row 0 is the TOUCH HUD mode picker: Right cycles AUTO -> ON.
     assert_eq!(app.world().resource::<SettingsPadFocus>().0, 0);
     press(&mut app, KeyCode::ArrowRight);
@@ -456,7 +460,9 @@ fn settings_touch_page_switches_with_keys_and_edits_touch_options() {
     }
     press(&mut app, KeyCode::Enter);
     assert!(app.world().resource::<ProfileStore>().profile.settings.touch_auto_fire);
-    // Q returns to the GENERAL page with its original controls.
+    // Q steps back through GRAPHICS to the GENERAL page with its original controls.
+    press(&mut app, KeyCode::KeyQ);
+    assert_eq!(*app.world().resource::<SettingsTab>(), SettingsTab::Graphics);
     press(&mut app, KeyCode::KeyQ);
     assert_eq!(*app.world().resource::<SettingsTab>(), SettingsTab::General);
     assert_eq!(controls(&mut app), general);
