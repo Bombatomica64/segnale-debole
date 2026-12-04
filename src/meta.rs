@@ -718,6 +718,10 @@ pub struct UserSettings {
     /// Fire automatically while the crosshair rests on a visible target.
     #[serde(default)]
     pub touch_auto_fire: bool,
+    /// Lamp light, bounce and ambient occlusion baked per floor (native raster
+    /// builds); off = real-time lamps without shadows.
+    #[serde(default = "default_true")]
+    pub baked_lighting: bool,
 }
 
 impl Default for UserSettings {
@@ -744,6 +748,7 @@ impl Default for UserSettings {
             touch_button_scale: default_touch_button_scale(),
             touch_auto_bhop: default_true(),
             touch_auto_fire: false,
+            baked_lighting: default_true(),
         }
     }
 }

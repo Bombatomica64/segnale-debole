@@ -510,6 +510,8 @@ struct RunningWarmup {
     entities: usize,
     started_secs: f64,
     start_frame: u32,
+    /// Most pipelines seen compiling at once during the run.
+    peak_pending: usize,
 }
 
 #[derive(Default)]
@@ -582,6 +584,7 @@ fn start_warmup(
                     entities: gallery.len(),
                     started_secs: time.elapsed_secs_f64(),
                     start_frame: probe.frames(),
+                    peak_pending: 0,
                 });
             }
         }
@@ -597,17 +600,21 @@ fn finish_warmup(
     time: Res<Time<Real>>,
     galleries: Query<(), With<WarmupGallery>>,
 ) {
-    let WarmupPhase::Running(run) = &st.phase else {
+    let WarmupPhase::Running(run) = &mut st.phase else {
         return;
     };
     let elapsed = time.elapsed_secs_f64() - run.started_secs;
     let pending = probe.pending();
+    run.peak_pending = run.peak_pending.max(pending);
     let gone = !galleries.contains(run.root);
     if !gone && warmup_end(probe.frames().wrapping_sub(run.start_frame), pending, elapsed as f32, WARMUP_TIMEOUT_SECS).is_none() {
         return;
     }
     commands.entity(run.root).try_despawn();
-    info!("PIPELINE_WARMUP floor={} entities={} ms={:.0} pending_at_end={}", run.floor, run.entities, elapsed * 1000.0, pending);
+    info!(
+        "PIPELINE_WARMUP floor={} entities={} ms={:.0} peak_pending={} pending_at_end={}",
+        run.floor, run.entities, elapsed * 1000.0, run.peak_pending, pending
+    );
     st.phase = WarmupPhase::Idle;
 }
 
@@ -646,6 +653,8 @@ fn enter_boot(
     msaa: Option<Res<crate::perf::RenderMsaa>>,
     raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
     tex: Option<Res<crate::ui_kit::UiKitTextures>>,
+    baked: Option<Res<crate::baked_light::BakedLighting>>,
+    images: Option<ResMut<Assets<Image>>>,
 ) {
     use crate::ui_kit::{ACID_DARK, ACID_GREEN, INK_BLACK};
     let msaa = msaa.map(|m| m.0).unwrap_or_default();
@@ -684,6 +693,16 @@ fn enter_boot(
         RenderLayers::none(),
         IsDefaultUiCamera,
     ));
+    // Levels carry a baked irradiance volume, which changes every lit
+    // pipeline's view key: a placeholder volume around both cameras compiles
+    // those variants here instead of at the first floor load.
+    if let Some(mut images) = images.filter(|_| baked.is_some_and(|b| b.0) && !rt) {
+        commands.spawn((
+            scope.clone(),
+            bevy::light::IrradianceVolume { voxels: images.add(crate::baked_light::placeholder_volume_image()), intensity: 0.0, affects_lightmapped_meshes: true },
+            Transform::from_scale(Vec3::splat(10_000.0)),
+        ));
+    }
     let root = crate::ui_kit::punk_screen_root(&mut commands, AppState::CompilingShaders, tex.as_deref(), INK_BLACK, 0.35);
     let column = commands
         .spawn((
@@ -749,6 +768,7 @@ fn run_boot(
             entities: gallery.len(),
             started_secs: time.elapsed_secs_f64(),
             start_frame: probe.frames(),
+            peak_pending: 0,
         });
         return;
     };
@@ -766,7 +786,11 @@ fn run_boot(
     }
     let elapsed = time.elapsed_secs_f64() - started;
     if let Some(end) = warmup_end(frames, pending, elapsed as f32, BOOT_TIMEOUT_SECS) {
-        info!("PIPELINE_WARMUP floor=boot entities={entities} ms={:.0} pending_at_end={pending} end={end:?}", elapsed * 1000.0);
+        info!(
+            "PIPELINE_WARMUP floor=boot entities={entities} ms={:.0} peak_pending={} pending_at_end={pending} end={end:?}",
+            elapsed * 1000.0,
+            boot.peak_pending
+        );
         commands.remove_resource::<BootCompile>();
         next.set(AppState::MainMenu);
     }
