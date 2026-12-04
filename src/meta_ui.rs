@@ -1377,6 +1377,8 @@ pub enum SettingToggle {
     AimFriction,
     /// Controller rumble / haptics.
     Rumble,
+    /// Baked lamp light, bounce and AO (GRAPHICS page).
+    BakedLighting,
     /// Touch stick rim holds jump (Milestone 37).
     TouchAutoBhop,
     /// Touch auto-fire on a visible target.
@@ -1393,6 +1395,7 @@ impl SettingToggle {
             SettingToggle::GamepadInvertY => "GAMEPAD INVERT Y",
             SettingToggle::AimFriction => "AIM FRICTION",
             SettingToggle::Rumble => "RUMBLE",
+            SettingToggle::BakedLighting => "BAKED LIGHTING",
             SettingToggle::TouchAutoBhop => "AUTO-BHOP",
             SettingToggle::TouchAutoFire => "AUTO-FIRE",
         }
@@ -1407,6 +1410,7 @@ impl SettingToggle {
             SettingToggle::GamepadInvertY => &mut s.gamepad_invert_y,
             SettingToggle::AimFriction => &mut s.gamepad_aim_friction,
             SettingToggle::Rumble => &mut s.rumble,
+            SettingToggle::BakedLighting => &mut s.baked_lighting,
             SettingToggle::TouchAutoBhop => &mut s.touch_auto_bhop,
             SettingToggle::TouchAutoFire => &mut s.touch_auto_fire,
         }
@@ -1421,6 +1425,7 @@ impl SettingToggle {
             SettingToggle::GamepadInvertY => s.gamepad_invert_y,
             SettingToggle::AimFriction => s.gamepad_aim_friction,
             SettingToggle::Rumble => s.rumble,
+            SettingToggle::BakedLighting => s.baked_lighting,
             SettingToggle::TouchAutoBhop => s.touch_auto_bhop,
             SettingToggle::TouchAutoFire => s.touch_auto_fire,
         }
@@ -1456,20 +1461,22 @@ pub enum SettingsTarget {
     Tab(SettingsTab),
 }
 
-/// Settings pages (Milestone 37): the original screen, and touch controls.
+/// Settings pages (Milestone 37): the original screen, graphics, and touch controls.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum SettingsTab {
     #[default]
     General,
+    Graphics,
     Touch,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 2] = [SettingsTab::General, SettingsTab::Touch];
+    pub const ALL: [SettingsTab; 3] = [SettingsTab::General, SettingsTab::Graphics, SettingsTab::Touch];
 
     pub fn label(self) -> &'static str {
         match self {
             SettingsTab::General => "GENERAL",
+            SettingsTab::Graphics => "GRAPHICS",
             SettingsTab::Touch => "TOUCH CONTROLS",
         }
     }
@@ -1478,6 +1485,7 @@ impl SettingsTab {
     pub fn rows(self) -> &'static [SettingsRow] {
         match self {
             SettingsTab::General => &SETTINGS_ROWS,
+            SettingsTab::Graphics => &GRAPHICS_SETTINGS_ROWS,
             SettingsTab::Touch => &TOUCH_SETTINGS_ROWS,
         }
     }
@@ -1670,6 +1678,10 @@ pub const SETTINGS_ROWS: [SettingsRow; 17] = [
     SettingsRow::Reset,
     SettingsRow::Back,
 ];
+
+/// Controller order of the GRAPHICS page.
+pub const GRAPHICS_SETTINGS_ROWS: [SettingsRow; 3] =
+    [SettingsRow::Toggle(SettingToggle::BakedLighting), SettingsRow::Reset, SettingsRow::Back];
 
 /// Controller order of the TOUCH CONTROLS page.
 pub const TOUCH_SETTINGS_ROWS: [SettingsRow; 8] = [
@@ -2060,10 +2072,10 @@ fn settings_row_look(rail: Color, focused: bool) -> (Color, BorderColor) {
     }
 }
 
-/// Index of a page row (GENERAL rows, else TOUCH CONTROLS rows; the shared
-/// footer stops are tagged by their page explicitly).
+/// Index of a page row on the first page that has it (the shared footer
+/// stops are tagged by their page explicitly).
 fn page_row_index(row: SettingsRow) -> usize {
-    SETTINGS_ROWS.iter().position(|r| *r == row).unwrap_or_else(|| settings_row_index_in(SettingsTab::Touch, row))
+    SettingsTab::ALL.iter().find_map(|t| t.rows().iter().position(|r| *r == row)).unwrap_or(0)
 }
 
 /// Recessed settings row (rail on the left), a controller stop for `row`.
@@ -2202,10 +2214,10 @@ fn build_settings_body(commands: &mut Commands, phone: Entity, tab: SettingsTab,
         ))
         .id();
 
-    if tab == SettingsTab::Touch {
-        build_touch_settings_page(commands, split, s);
-    } else {
-        build_general_settings_page(commands, split, s);
+    match tab {
+        SettingsTab::General => build_general_settings_page(commands, split, s),
+        SettingsTab::Graphics => build_graphics_settings_page(commands, split, s),
+        SettingsTab::Touch => build_touch_settings_page(commands, split, s),
     }
 
     // Footer.
@@ -2296,6 +2308,38 @@ fn build_touch_settings_page(commands: &mut Commands, split: Entity, s: &UserSet
                 text(v, 15.0, BONE_TEXT.with_alpha(0.8)),
             ],
         ));
+    }
+}
+
+/// What the GRAPHICS page says about baked lighting on this build.
+pub const BAKED_LIGHTING_NOTES: [&str; 4] = [
+    "Each floor's lamp light is computed once, as it loads:",
+    "shadows behind walls and pillars, light bounced off lit",
+    "floors and darker corners. Muzzle flashes stay live.",
+    if cfg!(target_arch = "wasm32") { "Not available in the browser build." } else { "Off: live lamps without shadows. Ray tracing replaces both." },
+];
+
+/// GRAPHICS page: lighting.
+fn build_graphics_settings_page(commands: &mut Commands, split: Entity, s: &UserSettings) {
+    let (lighting, _) = section_crate(commands, split, "LIGHTING", ARC_CYAN, Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() });
+    toggle_row(commands, lighting, SettingToggle::BakedLighting, "lamp shadows, bounce light + AO", s);
+    let well = commands
+        .spawn((
+            ChildOf(lighting),
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            inset_border(),
+            BackgroundColor(INK_BLACK.with_alpha(0.6)),
+        ))
+        .id();
+    for line in BAKED_LIGHTING_NOTES {
+        commands.spawn((ChildOf(well), text(line, 14.0, BONE_TEXT.with_alpha(0.8))));
     }
 }
 
@@ -2764,10 +2808,25 @@ mod tests {
         apply_settings_edit(&mut e, SettingsTarget::Up(SettingKnob::TouchSensitivity));
         assert!((e.touch_sensitivity - 1.1).abs() < 1e-4);
         assert_eq!(SettingKnob::TouchOpacity.value_text(&UserSettings::default()), "70%");
-        assert_eq!(SettingsTab::General.step(1), SettingsTab::Touch);
+        assert_eq!(SettingsTab::General.step(1), SettingsTab::Graphics);
+        assert_eq!(SettingsTab::Graphics.step(1), SettingsTab::Touch);
         assert_eq!(SettingsTab::General.step(-1), SettingsTab::Touch, "wraps");
         assert!(control_active(&s, SettingsTab::Touch, SettingsTarget::Tab(SettingsTab::Touch)));
         assert!(control_active(&s, SettingsTab::Touch, SettingsTarget::TouchMode(TouchMode::Auto)));
         assert!(!control_active(&s, SettingsTab::General, SettingsTarget::Tab(SettingsTab::Touch)));
+    }
+
+    #[test]
+    fn baked_lighting_is_a_graphics_toggle_saved_in_the_profile() {
+        use SettingsPadAction::*;
+        let mut s = UserSettings::default();
+        assert!(s.baked_lighting, "on by default");
+        let row = SettingsRow::Toggle(SettingToggle::BakedLighting);
+        assert_eq!(SettingsTab::Graphics.rows()[0], row);
+        assert!(!SETTINGS_ROWS.contains(&row) && !TOUCH_SETTINGS_ROWS.contains(&row));
+        assert_eq!(settings_pad_edit(row, 1, false, &s), Some(Edit(SettingsTarget::Toggle(SettingToggle::BakedLighting))));
+        assert!(matches!(apply_settings_edit(&mut s, SettingsTarget::Toggle(SettingToggle::BakedLighting)), EditOutcome::Changed(_)));
+        assert!(!s.baked_lighting);
+        assert_eq!(page_row_index(row), 0);
     }
 }

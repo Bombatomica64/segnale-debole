@@ -5,6 +5,7 @@ pub mod apps;
 pub mod architecture;
 pub mod assets_gen;
 pub mod audio;
+pub mod baked_light;
 pub mod boss;
 pub mod compendium;
 pub mod decals;
@@ -121,6 +122,8 @@ impl Plugin for GamePlugin {
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
         let store = meta::ProfileStore::open(meta::resolve_profile_path(true));
         app.insert_resource(store).add_plugins((CoreGameplayPlugin, hud::HudPlugin));
+        // Baked lamp light, bounce + AO for the level (windowed builds; headless tests keep real-time lights).
+        app.add_plugins(baked_light::BakedLightPlugin);
         // Exact-result lighting shortcut in Bevy's PBR shader (render builds only).
         app.add_plugins(shader_patch::ShaderPatchPlugin);
         // Floor-load GPU pipeline warm-up (`SEGNALE_NO_WARMUP=1` skips it on desktop).

@@ -92,6 +92,8 @@ Ray tracing needs a GPU with ray-query support on Vulkan or DX12 (NVIDIA RTX, AM
 
 With ray tracing, world point lights and distance fog are off: Solari lights only from the sun and emissive meshes. MSAA is forced off. Expect some grain, because ReSTIR is the only denoising.
 
+Desktop and Android builds bake each floor's lamp light (shadows behind walls and pillars, one bounce, ambient occlusion) while it loads, on a background thread. The lamps stay live until the bake lands. **Settings → GRAPHICS → BAKED LIGHTING** switches between baked and live lamps at any time. `SEGNALE_BAKED_LIGHT=off` removes the baked path entirely (for A/B benchmarks). The web build and ray tracing always use their own lighting.
+
 Linux build dependencies: `libasound2-dev pkg-config libx11-dev libwayland-dev libxkbcommon-dev`.
 
 ## Automated Testing & Playtest Bot

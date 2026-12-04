@@ -1160,6 +1160,7 @@ impl Plugin for LevelPlugin {
 }
 
 /// (Re)build the labyrinth when the run's floor differs from the current grid.
+#[allow(clippy::too_many_arguments)]
 pub fn build_level_if_needed(
     mut commands: Commands,
     run: Res<RunStats>,
@@ -1167,6 +1168,9 @@ pub fn build_level_if_needed(
     existing: Query<Entity, With<LevelEntity>>,
     assets: Res<GameAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
+    images: Option<ResMut<Assets<Image>>>,
+    baked: Option<Res<crate::baked_light::BakedLighting>>,
+    rt: Option<Res<crate::raytracing::RaytracingActive>>,
 ) {
     if let Some(g) = &grid
         && g.floor == run.floor && g.run_seed == run.run_seed {
@@ -1181,7 +1185,26 @@ pub fn build_level_if_needed(
         generate_level(run.floor, run.floor_seed())
     };
     g.run_seed = run.run_seed;
-    spawn_level_geometry(&mut commands, &g, &assets, &mut meshes);
+    // Baked lamp light (native raster only; needs an image store, so never in
+    // headless tests): an unlit volume now, filled by `baked_light::drive_light_bake`.
+    let bakeable = baked.is_some_and(|b| b.0) && !rt.is_some_and(|r| r.0);
+    let lights = match images {
+        Some(mut images) if bakeable => {
+            commands.spawn((
+                LevelEntity,
+                crate::baked_light::LevelLightVolume,
+                bevy::light::IrradianceVolume {
+                    voxels: images.add(crate::baked_light::placeholder_volume_image()),
+                    intensity: 0.0,
+                    affects_lightmapped_meshes: true,
+                },
+                crate::baked_light::LightBake::volume_transform(&g),
+            ));
+            StaticLights::Bakeable
+        }
+        _ => StaticLights::RealTime,
+    };
+    spawn_level_geometry(&mut commands, &g, &assets, &mut meshes, lights);
     info!(
         "Floor {} built: {}x{} cells, {} jammers, {} lights (seed {:#x})",
         g.floor,
@@ -1464,7 +1487,60 @@ pub fn level_chunk_size() -> f32 {
     }
 }
 
-fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAssets, meshes: &mut Assets<Mesh>) {
+/// How the level's static lamps and hazard-pit glows are lit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StaticLights {
+    /// Real-time point lights only (web, ray tracing, `SEGNALE_BAKED_LIGHT=off`).
+    RealTime,
+    /// Real-time until the floor's bake lands, then baked into the level's
+    /// irradiance volume while the setting is on ([`crate::baked_light`]).
+    Bakeable,
+}
+
+/// Corridor lamps and hazard-pit glows, as the real-time point lights would be.
+pub fn static_lights(g: &LevelGrid) -> Vec<crate::baked_light::BakeLight> {
+    let theme = FloorTheme::for_floor(g.floor).spec();
+    let lin = |c: Color| c.to_linear().to_vec3();
+    let mut out: Vec<_> = g
+        .lights
+        .iter()
+        .enumerate()
+        .map(|(i, l)| crate::baked_light::BakeLight {
+            position: lamp_light_position(*l),
+            color: lin(if i % 3 != 0 { theme.lamp_warm } else { theme.lamp_accent }),
+            lumens: CORRIDOR_LAMP_INTENSITY,
+            range: CORRIDOR_LAMP_RANGE,
+        })
+        .collect();
+    for z in 0..g.depth {
+        for x in 0..g.width {
+            let c = IVec2::new(x, z);
+            if matches!(g.cell(c), Cell::HazardPit) {
+                out.push(crate::baked_light::BakeLight {
+                    position: hazard_light_position(c),
+                    color: lin(theme.hazard_light_color),
+                    lumens: HAZARD_LIGHT_INTENSITY,
+                    range: HAZARD_LIGHT_RANGE,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Hazard-pit glow intensity (lm) and range (m).
+pub const HAZARD_LIGHT_INTENSITY: f32 = 250_000.0;
+pub const HAZARD_LIGHT_RANGE: f32 = 9.0;
+
+fn hazard_light_position(c: IVec2) -> Vec3 {
+    Vec3::new((c.x as f32 + 0.5) * CELL_SIZE, PIT_DEPTH + 0.6, (c.y as f32 + 0.5) * CELL_SIZE)
+}
+
+fn lamp_light_position(l: IVec2) -> Vec3 {
+    Vec3::new((l.x as f32 + 0.5) * CELL_SIZE, CEILING_HEIGHT - 0.6, (l.y as f32 + 0.5) * CELL_SIZE)
+}
+
+fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAssets, meshes: &mut Assets<Mesh>, lights: StaticLights) {
     let theme = FloorTheme::for_floor(g.floor).spec();
     let a = assets.theme_for_floor(g.floor);
     // Atmosphere: sector-themed moonlight + ambient. (Fog lives on the camera.)
@@ -1540,18 +1616,21 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
                         batches.batch(&a.catwalk).append_filtered(wedge, &tf, |n| n.y > -0.5);
                     }
                     if matches!(cell, Cell::HazardPit) {
-                        commands.spawn((
+                        let mut pit = commands.spawn((
                             LevelEntity,
-                            CullableLight::for_range(9.0),
+                            CullableLight::for_range(HAZARD_LIGHT_RANGE),
                             PointLight {
                                 color: theme.hazard_light_color,
-                                intensity: 250_000.0,
-                                range: 9.0,
+                                intensity: HAZARD_LIGHT_INTENSITY,
+                                range: HAZARD_LIGHT_RANGE,
                                 shadow_maps_enabled: false,
                                 ..default()
                             },
-                            Transform::from_translation(center.with_y(PIT_DEPTH + 0.6)),
+                            Transform::from_translation(hazard_light_position(c)),
                         ));
+                        if lights == StaticLights::Bakeable {
+                            pit.insert(crate::baked_light::BakedStaticLight { lumens: HAZARD_LIGHT_INTENSITY });
+                        }
                     }
                     if !g.is_roof_open(c) {
                         let tf = Transform::from_translation(center.with_y(CEILING_HEIGHT + 0.15));
@@ -1597,9 +1676,10 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
     // range follow the inverse-square geometry ((6.6 / 5.4)^2 ~ 1.49x) to keep
     // under-lamp floors, doorways and pit lips as bright as before.
     for (i, l) in g.lights.iter().enumerate() {
-        let pos = Vec3::new((l.x as f32 + 0.5) * CELL_SIZE, CEILING_HEIGHT - 0.6, (l.y as f32 + 0.5) * CELL_SIZE);
+        let pos = lamp_light_position(*l);
         let warm = i % 3 != 0;
-        commands.spawn((
+        batches.add(&src.lamp, &a.lamp, Transform::from_translation(pos + Vec3::Y * 0.45));
+        let mut lamp = commands.spawn((
             LevelEntity,
             CullableLight::for_range(CORRIDOR_LAMP_RANGE),
             PointLight {
@@ -1611,7 +1691,9 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
             },
             Transform::from_translation(pos),
         ));
-        batches.add(&src.lamp, &a.lamp, Transform::from_translation(pos + Vec3::Y * 0.45));
+        if lights == StaticLights::Bakeable {
+            lamp.insert(crate::baked_light::BakedStaticLight { lumens: CORRIDOR_LAMP_INTENSITY });
+        }
     }
 
     // Milestone 16 architecture: pilasters, skirting, crown trim, trusses,

@@ -242,7 +242,7 @@ fn apply_pbr_lighting(
         ), in.world_position);
         cluster_index = clustering::view_fragment_cluster_index(in.frag_coord.xy, view_z, in.is_orthographic);
     }
-    let clusterable_object_index_ranges =
+    var clusterable_object_index_ranges =
         clustering::unpack_clusterable_object_index_ranges(cluster_index);
 
     var direct_diffuse = vec3<f32>(0.0);
@@ -330,7 +330,19 @@ fn apply_pbr_lighting(
     // Exact reuse of F_ab and compile-time F_AB(1.0, NdotV) = (0.4524, 0.00005).
     let diffuse_ambient = diffuse_color * 0.4524 + vec3<f32>(0.00005);
     let specular_ambient = F0 * F_ab.x + F_ab.y;
-    let indirect_light = (diffuse_ambient + specular_ambient * f90) * view_bindings::lights.ambient_color.rgb;
+    var ambient_color = view_bindings::lights.ambient_color.rgb;
+    // Baked level light (`baked_light.rs`): lamp light with shadows plus
+    // occluded ambient, in ambient-color units (the volume's intensity is the
+    // 0.4524 diffuse scale, divided back out here). Sampled half a voxel off
+    // the surface so the voxels behind it never darken it. Outside the
+    // volume (zero) the flat ambient color stays.
+@if(IRRADIANCE_VOLUME) {
+    let baked = irradiance_volume::irradiance_volume_light(P + N * 0.5, N, &clusterable_object_index_ranges);
+    if dot(baked, vec3<f32>(1.0)) > 0.0 {
+        ambient_color = baked * (1.0 / 0.4524);
+    }
+}
+    let indirect_light = (diffuse_ambient + specular_ambient * f90) * ambient_color;
 
     let emissive = in.material.emissive;
     let emissive_light = emissive.rgb * base_color.a * mix(1.0, view_bindings::view.exposure, emissive.a);
