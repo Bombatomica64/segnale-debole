@@ -181,7 +181,14 @@ Beyond re-texturing the existing procedural `sculpt.rs` primitives, the same Sta
 1. **Multi-view turnaround (Nano Banana):** Generate a flat-lit 16:9 orthographic Front / Side / Back turnaround sheet in a neutral A-pose (using the approved stylized Hell Baron turnaround as the single style key for all 7 enemies so proportions, line weight, and shading planes stay unified).
 2. **Multi-view Image-to-3D (`Hunyuan3D-2mv` on local 8 GB NVIDIA GPU):** Run `tencent/Hunyuan3D-2mv` (`hunyuan3d-dit-v2-mv`, `fp16`, ~5.8–7.6 GB VRAM) on the 3 cropped views (`front`, `left`, `back`) to reconstruct a watertight sculpted mesh (~370k raw tris), then decimate cleanly via PyMeshLab Quadric Edge Collapse to **~6,500 triangles** (~115 KB `.glb`).
 3. **4-View UV Bake & `.smesh` Packing (`tools/assets/pack_mesh.py`):**
-   - Unwraps the decimated mesh with `xatlas`, projects the 4 orthographic Nano Banana views (Front, Back, Left, mirrored Right) with depth-tested visibility + normal-angle blending + gutter dilation, harmonizes in OKLab, and extracts glowing molten/optic pixels into `_emissive.rgba`.
-   - Writes a compact `SMH1` binary mesh (`assets/enemies/<slug>.smesh`, ~247 KB at 6.5k tris) plus `<slug>_albedo.rgba` and optional `<slug>_emissive.rgba`.
-4. **Synchronous Bevy Loader (`src/enemy_meshes.rs`):** Loads `.smesh` + `.rgba` synchronously inside `create_enemy_assets` with zero new Cargo crates (identical on Desktop, WebGL2/WASM, and Android), plugging directly into `EnemyPart { role: PartRole::Body }` so hit-flash, Dead-Zone enrage, Ping marks, stun, stagger, and the Bestiary turntable work automatically. Toggle at runtime on native via `SEGNALE_ENEMY_MESH_DIR=<dir>` or `SEGNALE_ENEMY_MESH=procedural`.
+   - Unwraps the decimated mesh with `xatlas` sized to the target atlas (`512×512` or `256×256`), bakes at 2× supersampling with inward alpha fringe taper, bilinear sampling, OKLab bilateral pre-smoothing, 1024 z-buffer smooth visibility blending, in-island edge-preserving OKLab smoothing, face glare toning, and hysteresis emissive extraction (`_emissive.rgba`).
+   - Writes a compact `SMH1` binary mesh (`assets/enemies/<slug>.smesh`) plus `<slug>_albedo.rgba` and `<slug>_emissive.rgba`.
+4. **14-Bone Auto-Rigging (`tools/assets/rig_mesh.py`, `SMH1` → `SMH2`):**
+   - Upgrades any `SMH1` mesh in-place into `SMH2` with a 14-bone anatomical demon skeleton:
+     `Pelvis`, `Spine`, `Head`, `Jaw`, `ArmL`, `ForearmL`, `ArmR`, `ForearmR`, `ThighL`, `ShinL`, `ThighR`, `ShinR`, `ChestL`, `ChestR`.
+   - Computes weights via welded-vertex **mesh-topology Dijkstra geodesic distance** + 24 Laplacian diffusion passes (preventing hand-to-thigh or leg-to-leg bleed) plus a surgical lower-jaw/chin mask for mouth opening and paired pectoral bones (`ChestL`/`ChestR`) for visible muscle breathing flex.
+5. **Synchronous Bevy Loader & GPU Skinning (`src/enemy_meshes.rs`):**
+   - Decodes both `SMH1` (static) and `SMH2` (GPU-skinned via Bevy's built-in `SkinnedMesh` + `SkinnedMeshInverseBindposes`, zero new Cargo crates, identical on Desktop, WebGL2/WASM, and Android).
+   - Drives jaw panting/roar gape, chest/spine muscle breathing swell, head roar/stun tilt, arm/forearm menace/stride/slam, and digitigrade leg stride/crouch in both live combat (`src/enemies.rs`) and the Bestiary (`src/compendium.rs`).
+   - Toggle at runtime on native via `SEGNALE_ENEMY_MESH_DIR=<dir>` or `SEGNALE_ENEMY_MESH=procedural`. Capture animated Bestiary reels via `SEGNALE_TURNTABLE_FRAMES=<dir> SEGNALE_TURNTABLE_COUNT=120 SEGNALE_TURNTABLE_ANIMATE=1`.
 

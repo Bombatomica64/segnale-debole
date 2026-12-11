@@ -918,9 +918,19 @@ fn spawn_compendium(
                 .id();
             // Everything hangs off one body pivot, exactly like a live demon.
             let body = commands.spawn((ChildOf(holder), ExhibitBody, Transform::IDENTITY, Visibility::default())).id();
+            let mut skinned_target = None;
             for part in &ea.models[kind.index()] {
                 let mat = showcase_material(&part.material, &mut materials, &mut fwd_cache);
-                commands.spawn((ChildOf(body), overlay.clone(), Mesh3d(part.mesh.clone()), MeshMaterial3d(mat), Transform::IDENTITY));
+                let pe = commands
+                    .spawn((ChildOf(body), overlay.clone(), Mesh3d(part.mesh.clone()), MeshMaterial3d(mat), Transform::IDENTITY))
+                    .id();
+                if skinned_target.is_none() {
+                    skinned_target = Some(pe);
+                }
+            }
+            if let (Some(skel), Some(mesh_e)) = (&ea.skeletons[kind.index()], skinned_target) {
+                let live_skel = crate::enemy_meshes::spawn_skeleton(&mut commands, body, mesh_e, skel);
+                commands.entity(holder).insert(live_skel);
             }
             let mut anim = ExhibitAnim { kind, body: Some(body), pivots: [None; MAX_RIGS], preview: None, phase: kind.index() as f32 * 1.7 };
             for (slot, rig) in anim.pivots.iter_mut().zip(&ea.rigs[kind.index()]) {
@@ -1390,21 +1400,22 @@ fn refresh_compendium(
 /// Animate the visible demon exhibit (idle loop or attack preview): the body
 /// pivot breathes / coils / recoils and every rig plays its limb pose.
 /// Allocation-free, the same pure pose math as live demons.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn animate_exhibits(
     time: Res<Time>,
     state: Res<CompendiumState>,
     pose: Option<Res<ExhibitPoseOverride>>,
     mut seen: Local<Option<u32>>,
-    mut exhibits: Query<(&ExhibitModel, &mut ExhibitAnim)>,
-    mut rigs: Query<(&mut Transform, &mut RigPivot), Without<ExhibitBody>>,
-    mut bodies: Query<&mut Transform, (With<ExhibitBody>, Without<RigPivot>)>,
+    mut exhibits: Query<(&ExhibitModel, &mut ExhibitAnim, Option<&crate::enemy_meshes::EnemySkeleton>)>,
+    mut rigs: Query<(&mut Transform, &mut RigPivot), (Without<ExhibitBody>, Without<crate::enemy_meshes::SkinnedJoint>)>,
+    mut bodies: Query<&mut Transform, (With<ExhibitBody>, Without<RigPivot>, Without<crate::enemy_meshes::SkinnedJoint>)>,
+    mut joints: Query<&mut Transform, (With<crate::enemy_meshes::SkinnedJoint>, Without<ExhibitBody>, Without<RigPivot>)>,
 ) {
     let (t, dt) = (time.elapsed_secs(), time.delta_secs().min(0.1));
     let requested = seen.is_some_and(|s| s != state.attack_preview);
     *seen = Some(state.attack_preview);
     let current = state.current();
-    for (model, mut anim) in &mut exhibits {
+    for (model, mut anim, skeleton) in &mut exhibits {
         if model.0 != current {
             if anim.preview.is_some() {
                 anim.preview = None;
@@ -1418,12 +1429,20 @@ fn animate_exhibits(
             anim.preview = (p < attack_preview_len(anim.kind)).then_some(p);
         }
         let input = match pose.as_deref() {
-            Some(o) => EnemyAnimInput { time: t, phase: anim.phase, ..o.0 },
+            Some(o) => EnemyAnimInput { time: if o.0.time > 0.0 { o.0.time } else { t }, phase: anim.phase, ..o.0 },
             None => anim.input(t),
         };
         for pe in anim.pivots.iter().flatten() {
             if let Ok((mut tf, mut rp)) = rigs.get_mut(*pe) {
                 apply_rig_pose(&mut tf, &mut rp, anim.kind, &input, dt);
+            }
+        }
+        if let Some(skel) = skeleton {
+            let poses = crate::enemy_meshes::compute_joint_transforms(anim.kind, &input, &skel.rest_local);
+            for (&je, jtf) in skel.joints.iter().zip(poses) {
+                if let Ok(mut tf) = joints.get_mut(je) {
+                    *tf = jtf;
+                }
             }
         }
         if let Some(mut tf) = anim.body.and_then(|b| bodies.get_mut(b).ok()) {

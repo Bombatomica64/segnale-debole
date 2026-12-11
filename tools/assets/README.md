@@ -22,6 +22,12 @@ Segnale Debole's 3D enemy textures.
 - `generate_enemy_textures.py` — end-to-end CLI for dry-run inspection,
   small-test runs (`--preset small-test`), post-processing existing masters, and
   full-roster runs.
+- `pack_mesh.py` — unwraps a decimated 3D `.glb` with `xatlas`, projects 4
+  orthographic views with smooth bilinear/OKLab blending + hysteresis emissive
+  extraction, and packs `SMH1` `.smesh` + `_albedo.rgba` + `_emissive.rgba`.
+- `rig_mesh.py` — upgrades `SMH1` `.smesh` files to `SMH2` with a 14-bone
+  geodesic-weighted demon skeleton (including `Jaw`, `ChestL`/`ChestR` pec
+  muscles, arms/forearms, and digitigrade legs) for Bevy GPU skinning.
 - `test_pipeline.py` — offline unit tests (`uv run tools/assets/test_pipeline.py`).
 
 ## Quick Start

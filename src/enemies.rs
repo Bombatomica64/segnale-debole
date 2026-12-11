@@ -1013,6 +1013,8 @@ pub struct EnemyAssets {
     pub models: [Vec<EnemyPart>; KIND_COUNT],
     /// Per-kind articulated sub-pivots (Fiend emitter, Sniper dish, boss halo + cannons).
     pub rigs: [Vec<RigModel>; KIND_COUNT],
+    /// Per-kind GPU-skinned skeleton templates (for `SMH2` sculpted meshes).
+    pub skeletons: [Option<crate::enemy_meshes::SkeletonDef>; KIND_COUNT],
     /// Rigid parts each model was baked from (one entity each before batching).
     pub source_part_counts: [usize; KIND_COUNT],
     /// Pre-baked Shield Pylon model (all `PartRole::Static`).
@@ -1388,6 +1390,7 @@ fn create_enemy_assets(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut inv_binds: Option<ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>>,
 ) {
     let hide = images.add(crate::assets_gen::demon_hide_texture().into_image());
     let gunmetal = images.add(crate::assets_gen::gunmetal_plate_texture().into_image());
@@ -1453,7 +1456,7 @@ fn create_enemy_assets(
         ),
     ];
     let mut loaded_meshes: [Option<crate::enemy_meshes::LoadedEnemyMesh>; KIND_COUNT] =
-        std::array::from_fn(|idx| crate::enemy_meshes::load_enemy_mesh(EnemyKind::ALL[idx], &mut meshes, &mut images));
+        std::array::from_fn(|idx| crate::enemy_meshes::load_enemy_mesh(EnemyKind::ALL[idx], &mut meshes, &mut images, &mut inv_binds));
 
     let looks = std::array::from_fn(|idx| {
         let kind = EnemyKind::ALL[idx];
@@ -1564,6 +1567,7 @@ fn create_enemy_assets(
         looks,
         models: Default::default(),
         rigs: Default::default(),
+        skeletons: Default::default(),
         source_part_counts: [0; KIND_COUNT],
         pylon_model: Vec::new(),
         pylon_ring: RigModel { kind: RigKind::PylonRing, rest: Transform::IDENTITY, parts: Vec::new() },
@@ -1575,6 +1579,7 @@ fn create_enemy_assets(
             a.source_part_counts[i] = 1;
             a.models[i] = vec![EnemyPart { mesh: lm.mesh, material: look.body[0].clone(), role: PartRole::Body }];
             a.rigs[i] = Vec::new();
+            a.skeletons[i] = lm.skeleton;
             continue;
         }
         let (body, rigs) = sculpt_model(kind, &a, &look.body[0], &look.eye);
@@ -2278,12 +2283,16 @@ pub fn spawn_enemy(
     // The body pivot carries the first static (never re-tinted) part itself:
     // one entity fewer per demon. Tintable Body / Eye parts stay children.
     let pivot_part = model.iter().position(|p| p.role == PartRole::Static);
+    let mut skinned_target = None;
     for (i, part) in model.iter().enumerate() {
         if Some(i) == pivot_part {
             commands.entity(pivot).insert((Mesh3d(part.mesh.clone()), MeshMaterial3d(part.material.clone())));
             continue;
         }
         let e = commands.spawn((ChildOf(pivot), Mesh3d(part.mesh.clone()), MeshMaterial3d(part.material.clone()), Transform::IDENTITY)).id();
+        if skinned_target.is_none() && part.role == PartRole::Body {
+            skinned_target = Some(e);
+        }
         match part.role {
             PartRole::Body => {
                 look.push_body(e);
@@ -2291,6 +2300,10 @@ pub fn spawn_enemy(
             PartRole::Eye => look.eye_part = e,
             PartRole::Static => {}
         }
+    }
+    if let (Some(skel), Some(mesh_e)) = (&a.skeletons[kind.index()], skinned_target) {
+        let live_skel = crate::enemy_meshes::spawn_skeleton(commands, pivot, mesh_e, skel);
+        commands.entity(root).insert(live_skel);
     }
     let mut rig = EnemyRig::default();
     for (slot, model) in rig.pivots.iter_mut().zip(&a.rigs[kind.index()]) {
@@ -3958,6 +3971,25 @@ fn sniper_lasers(
     }
 }
 
+/// Drive GPU-skinned 14-bone enemy skeletons (jaw/mouth, chest muscles, limbs)
+/// from the same [`EnemyAnimInput`] used by articulated rigs.
+fn animate_skinned_enemies(
+    time: Res<Time>,
+    enemies: Query<(&Enemy, &crate::enemy_meshes::EnemySkeleton, Option<&crate::boss::BossState>)>,
+    mut joints: Query<&mut Transform, With<crate::enemy_meshes::SkinnedJoint>>,
+) {
+    let t = time.elapsed_secs();
+    for (e, skel, boss) in &enemies {
+        let input = EnemyAnimInput::from_enemy(e, boss, t);
+        let poses = crate::enemy_meshes::compute_joint_transforms(e.kind, &input, &skel.rest_local);
+        for (&je, pose) in skel.joints.iter().zip(poses) {
+            if let Ok(mut tf) = joints.get_mut(je) {
+                *tf = pose;
+            }
+        }
+    }
+}
+
 pub struct EnemiesPlugin;
 
 impl Plugin for EnemiesPlugin {
@@ -3970,7 +4002,7 @@ impl Plugin for EnemiesPlugin {
             )
             .add_systems(
                 Update,
-                (update_flow_field, enemy_ai, move_enemy_projectiles, tick_ping_marks, enemy_visuals, sniper_lasers)
+                (update_flow_field, enemy_ai, move_enemy_projectiles, tick_ping_marks, enemy_visuals, animate_skinned_enemies, sniper_lasers)
                     .chain()
                     .in_set(GameSet::Combat)
                     .run_if(resource_exists::<LevelGrid>),

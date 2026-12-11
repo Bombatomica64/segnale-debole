@@ -330,7 +330,12 @@ fn enemy_combos(out: &mut Vec<WarmCombo>, ea: &EnemyAssets) {
     // the Floor 5 boss) with every state / hit-flash look on its baked parts.
     for kind in EnemyKind::ALL {
         let i = kind.index();
-        let (meshes, mut mats) = part_handles(ea.models[i].iter().chain(ea.rigs[i].iter().flat_map(|r| r.parts.iter())));
+        let (mut meshes, mut mats) = part_handles(ea.models[i].iter().chain(ea.rigs[i].iter().flat_map(|r| r.parts.iter())));
+        if ea.skeletons[i].is_some() {
+            // GPU-skinned meshes require a SkinnedMesh component; warm up the
+            // material states on a non-skinned proxy mesh instead.
+            meshes = vec![ea.cube.clone()];
+        }
         let look = ea.look(kind);
         mats.extend(look.body.iter().cloned());
         mats.extend(look.flash.iter().flatten().cloned());

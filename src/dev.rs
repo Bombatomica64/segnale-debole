@@ -1501,11 +1501,44 @@ fn turntable_frames_tour(
         }
         return;
     }
-    let yaw = cfg.frame as f32 * std::f32::consts::TAU / cfg.total as f32;
+    let frac = cfg.frame as f32 / cfg.total as f32;
+    let animate = std::env::var("SEGNALE_TURNTABLE_ANIMATE").is_ok_and(|v| v == "1");
+    let yaw = if animate {
+        // Choreographed 5-second showcase:
+        // 0..36%: slow front 3/4 sweep (idle breathing + pec flex + jaw snarl)
+        // 36..64%: hold front 3/4 (roar wind-up with gaping mouth + arms raised -> hellfire slam)
+        // 64..100%: full spin showing side & back (walking stride + glowing molten spine)
+        if frac < 0.36 {
+            let u = frac / 0.36;
+            -0.30 + 0.80 * u
+        } else if frac < 0.64 {
+            let u = (frac - 0.36) / 0.28;
+            0.50 - 0.35 * u
+        } else {
+            let u = (frac - 0.64) / 0.36;
+            0.15 + (std::f32::consts::TAU - 0.45) * u
+        }
+    } else {
+        frac * std::f32::consts::TAU
+    };
     comp.yaw = yaw;
+    if animate {
+        let sim_t = cfg.frame as f32 / 24.0;
+        let mut input = crate::enemies::EnemyAnimInput { time: sim_t, ..default() };
+        if (0.36..0.54).contains(&frac) {
+            input.windup = ((frac - 0.36) / 0.18).clamp(0.0, 1.0);
+        } else if (0.54..0.64).contains(&frac) {
+            input.attack_anim = (1.0 - (frac - 0.54) / 0.10).clamp(0.0, 1.0);
+        } else if frac >= 0.64 {
+            let u = (frac - 0.64) / 0.36;
+            input.speed_ratio = (u * 4.0).min(1.0);
+            input.stride_phase = u * std::f32::consts::TAU * 2.5;
+        }
+        commands.insert_resource(crate::compendium::ExhibitPoseOverride(input));
+    }
     cfg.settle += 1;
     // Let the turntable render the updated yaw before capturing (extra settle on frame 0).
-    let wait = if cfg.frame == 0 { 8 } else { 2 };
+    let wait = if cfg.frame == 0 { 8 } else { 3 };
     if cfg.settle >= wait {
         let name = format!("frame_{:03}.png", cfg.frame);
         meta_shot(&mut commands, &cfg.dir, &name);
