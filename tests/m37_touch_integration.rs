@@ -444,8 +444,9 @@ fn settings_touch_page_switches_with_keys_and_edits_touch_options() {
     // E (or RB / a tap on the tab) steps GENERAL -> GRAPHICS -> TOUCH CONTROLS.
     press(&mut app, KeyCode::KeyE);
     assert_eq!(*app.world().resource::<SettingsTab>(), SettingsTab::Graphics);
-    // One toggle, RESET, the page tabs.
-    assert_eq!(controls(&mut app), 1 + 1 + SettingsTab::ALL.len(), "graphics page rebuilt");
+    // Baked light, the three texture quality choices, RESET and the tabs.
+    let choices = segnale_debole::meta::TextureQuality::ALL.len();
+    assert_eq!(controls(&mut app), 1 + choices + 1 + SettingsTab::ALL.len(), "graphics page rebuilt");
     press(&mut app, KeyCode::KeyE);
     assert_eq!(*app.world().resource::<SettingsTab>(), SettingsTab::Touch);
     // Mode pills x3, three knobs x (-/+), two toggles, RESET, the page tabs.

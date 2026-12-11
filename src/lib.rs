@@ -11,6 +11,7 @@ pub mod compendium;
 pub mod decals;
 pub mod bot_input;
 pub mod dev;
+mod embedded;
 pub mod enemies;
 pub mod enemy_meshes;
 pub mod enemy_textures;
