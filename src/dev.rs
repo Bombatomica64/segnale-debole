@@ -197,6 +197,22 @@ impl Plugin for DevPlugin {
                 .add_systems(Update, touch_shots_force.after(GameSet::Signal).before(GameSet::Ui));
             return;
         }
+        if let Ok(dir) = std::env::var("SEGNALE_TURNTABLE_FRAMES") {
+            let showcase = meta_showcase_profile();
+            match app.world_mut().get_resource_mut::<ProfileStore>() {
+                Some(mut store) => {
+                    store.path = None;
+                    store.profile = showcase;
+                }
+                None => {
+                    app.insert_resource(ProfileStore::in_memory(showcase));
+                }
+            }
+            let total = std::env::var("SEGNALE_TURNTABLE_COUNT").ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(72).clamp(8, 360);
+            app.insert_resource(TurntableFrames { dir, frame: 0, total, settle: 0, entered: false })
+                .add_systems(Update, turntable_frames_tour);
+            return;
+        }
         if let Ok(dir) = std::env::var("SEGNALE_COMPENDIUM_SHOTS") {
             let showcase = meta_showcase_profile();
             match app.world_mut().get_resource_mut::<ProfileStore>() {
@@ -1439,6 +1455,62 @@ fn pose_shots_tour(
     }
     if cfg.timer > 1.5 {
         exit.write(AppExit::Success);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SEGNALE_TURNTABLE_FRAMES — 360° Bestiary turntable sequence for video export
+// ---------------------------------------------------------------------------
+
+#[derive(Resource)]
+struct TurntableFrames {
+    dir: String,
+    frame: u32,
+    total: u32,
+    settle: u32,
+    entered: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn turntable_frames_tour(
+    mut commands: Commands,
+    mut cfg: ResMut<TurntableFrames>,
+    state: Res<State<AppState>>,
+    mut comp: ResMut<crate::compendium::CompendiumState>,
+    mut next: ResMut<NextState<AppState>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::compendium::ExhibitId;
+    if *state.get() != AppState::Compendium {
+        if !cfg.entered && *state.get() == AppState::MainMenu {
+            comp.select(ExhibitId::HellBaron);
+            comp.yaw = 0.0;
+            next.set(AppState::Compendium);
+            cfg.entered = true;
+            cfg.settle = 0;
+        }
+        return;
+    }
+    if comp.current() != ExhibitId::HellBaron {
+        comp.select(ExhibitId::HellBaron);
+    }
+    if cfg.frame >= cfg.total {
+        cfg.settle += 1;
+        if cfg.settle > 6 {
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
+    let yaw = cfg.frame as f32 * std::f32::consts::TAU / cfg.total as f32;
+    comp.yaw = yaw;
+    cfg.settle += 1;
+    // Let the turntable render the updated yaw before capturing (extra settle on frame 0).
+    let wait = if cfg.frame == 0 { 8 } else { 2 };
+    if cfg.settle >= wait {
+        let name = format!("frame_{:03}.png", cfg.frame);
+        meta_shot(&mut commands, &cfg.dir, &name);
+        cfg.frame += 1;
+        cfg.settle = 0;
     }
 }
 
