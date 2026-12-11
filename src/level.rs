@@ -853,8 +853,9 @@ fn try_generate(floor: u32, seed: u64, features: bool, guaranteed: bool) -> Opti
         .filter(|&c| !g.cell(c).is_wall() && !g.is_roof_open(c))
         .collect();
     floor_cells.shuffle(&mut rng);
-    // Room centers first so rooms are always lit.
-    let mut ordered: Vec<IVec2> = g.rooms.iter().skip(1).map(Room::center).collect();
+    // Give the launch portals a cool key and a warm pool at the next turn.
+    let mut ordered = vec![start + lane * 2, start + lane * 7];
+    ordered.extend(g.rooms.iter().skip(1).map(Room::center));
     ordered.extend(floor_cells);
     for c in ordered {
         if g.lights.len() >= 48 {
@@ -1442,7 +1443,7 @@ struct LevelSourceMeshes {
 impl LevelSourceMeshes {
     fn new() -> Self {
         LevelSourceMeshes {
-            block: Mesh::from(Cuboid::new(CELL_SIZE, 1.0, CELL_SIZE)),
+            block: crate::station::block(),
             ceiling: Mesh::from(Cuboid::new(CELL_SIZE, 0.3, CELL_SIZE)),
             pillar: Mesh::from(Cylinder::new(PILLAR_RADIUS, 1.0)),
             lamp: Mesh::from(Cuboid::new(0.9, 0.12, 0.4)),
@@ -1709,6 +1710,7 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
     batches.merge(&assets.tower_panel, arch.screen);
     batches.merge(&a.lamp, arch.lamp);
 
+    crate::station::fit_out(g, assets, &mut batches);
     spawn_signal_tower(commands, g, assets, a, &src, &mut batches);
     for (origin, mesh, mat) in batches.finish_chunked(meshes, level_chunk_size(), LEVEL_CHUNK_MIN_VERTICES) {
         commands.spawn((LevelEntity, LevelBatch, Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(origin)));

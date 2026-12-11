@@ -1527,6 +1527,23 @@ fn spawn_gun_models(
     let guard_scale = Vec3::new(1.0, 1.0, 1.5);
     let arm_rot = Quat::from_rotation_x(1.15) * Quat::from_rotation_z(-0.2);
 
+    // One connected glove and sleeve for the compact Starglade poses.
+    let suited_arm = |vb: &mut ParentedBatches, parent, palm: Vec3| {
+        let wrist = palm + Vec3::new(0.035, -0.035, 0.08);
+        let axis = Vec3::new(0.105, -0.09, 0.17);
+        let angle = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
+        vb.part(parent, &src.cap, &glove, palm, Vec3::new(0.087, 0.076, 0.108), Quat::from_rotation_x(-0.4));
+        for i in 0..3 {
+            let at = palm + Vec3::new(-0.027, 0.026 - i as f32 * 0.018, -0.014);
+            vb.part(parent, &src.cap, &glove_plate, at, Vec3::new(0.029, 0.02, 0.064), rz);
+        }
+        let sleeve = sculpt::tapered_prism(12, 0.042, 0.064, axis.length(), true);
+        vb.part(parent, &sleeve, &glove, wrist + axis * 0.5, one, angle);
+        vb.part(parent, &src.cap, &glove, palm.lerp(wrist, 0.6), Vec3::new(0.091, 0.086, 0.096), angle);
+        vb.part(parent, &wrist_cuff, &glove_plate, wrist, one, angle);
+        vb.part(parent, &sculpt::armored_ring(0.048, 0.003, 0.004, 12, true), &copper, wrist + axis * 0.12, one, angle);
+    };
+
     // ---- Weapon 1: Mars Combat Pump Shotgun ----
     let sg = commands.spawn((ChildOf(wroot), GunModel(Weapon::Shotgun), Transform::default(), Visibility::default())).id();
     if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Shotgun)) {
@@ -1534,10 +1551,7 @@ fn spawn_gun_models(
         let (off, sc) = if hands { (Vec3::new(0.035, -0.035, -0.05), Vec3::splat(0.74)) } else { (Vec3::ZERO, Vec3::splat(0.92)) };
         commands.spawn(vm_part(sg, &wm.mesh, &wm.material, off, sc, id));
         if hands {
-            vb.part(sg, &src.cap, &glove, Vec3::new(0.012, -0.112, 0.082), Vec3::new(0.076, 0.052, 0.078), Quat::from_rotation_x(-0.35));
-            vb.part(sg, &knuckle_plate, &glove_plate, Vec3::new(0.036, -0.096, 0.065), one, Quat::from_rotation_x(-0.3));
-            vb.part(sg, &src.cap, &glove, Vec3::new(0.042, -0.17, 0.20), Vec3::new(0.088, 0.11, 0.088), arm_rot);
-            vb.part(sg, &wrist_cuff, &glove_plate, Vec3::new(0.048, -0.155, 0.165), one, arm_rot);
+            suited_arm(vb, sg, Vec3::new(0.038, -0.087, 0.027));
         }
     } else {
     // Chamfered heavy receiver + sloped dust-cover shroud + beveled trigger housing.
@@ -1709,10 +1723,7 @@ fn spawn_gun_models(
         let (off, sc) = if hands { (Vec3::new(0.035, -0.030, -0.05), Vec3::splat(0.76)) } else { (Vec3::ZERO, Vec3::splat(0.92)) };
         commands.spawn(vm_part(pl, &wm.mesh, &wm.material, off, sc, id));
         if hands {
-            vb.part(pl, &src.cap, &glove, Vec3::new(0.012, -0.112, 0.045), Vec3::new(0.076, 0.052, 0.078), Quat::from_rotation_x(-0.3));
-            vb.part(pl, &knuckle_plate, &glove_plate, Vec3::new(0.036, -0.096, 0.03), one, Quat::from_rotation_x(-0.28));
-            vb.part(pl, &src.cap, &glove, Vec3::new(0.042, -0.17, 0.17), Vec3::new(0.088, 0.11, 0.088), arm_rot);
-            vb.part(pl, &wrist_cuff, &glove_plate, Vec3::new(0.048, -0.155, 0.135), one, arm_rot);
+            suited_arm(vb, pl, Vec3::new(0.041, -0.086, -0.004));
         }
     } else {
     // Chamfered dark-slate lower receiver + swept dark-titanium upper shroud (dark chassis
@@ -1837,10 +1848,7 @@ fn spawn_gun_models(
         let (off, sc) = if hands { (Vec3::new(0.055, -0.055, -0.10), Vec3::splat(0.56)) } else { (Vec3::ZERO, Vec3::splat(0.78)) };
         commands.spawn(vm_part(rk, &wm.mesh, &wm.material, off, sc, id));
         if hands {
-            vb.part(rk, &src.cap, &glove, Vec3::new(0.012, -0.125, -0.02), Vec3::new(0.076, 0.052, 0.078), Quat::from_rotation_x(-0.28));
-            vb.part(rk, &knuckle_plate, &glove_plate, Vec3::new(0.036, -0.108, -0.035), one, Quat::from_rotation_x(-0.25));
-            vb.part(rk, &src.cap, &glove, Vec3::new(0.042, -0.18, 0.12), Vec3::new(0.088, 0.11, 0.088), arm_rot);
-            vb.part(rk, &wrist_cuff, &glove_plate, Vec3::new(0.048, -0.165, 0.085), one, arm_rot);
+            suited_arm(vb, rk, Vec3::new(0.058, -0.11, -0.06));
         }
     } else {
     let axis = Vec3::new(0.0, 0.012, 0.0);

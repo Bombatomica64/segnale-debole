@@ -42,6 +42,7 @@ pub mod rumble;
 pub mod sculpt;
 pub mod shader_patch;
 pub mod signal;
+mod station;
 pub mod state;
 pub mod style;
 pub mod style_emblem;
@@ -67,8 +68,8 @@ impl Plugin for CoreGameplayPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(Color::srgb(0.32, 0.04, 0.03)))
             .insert_resource(GlobalAmbientLight {
-                color: Color::srgb(1.0, 0.55, 0.5),
-                brightness: 90.0,
+                color: Color::srgb(0.51, 0.72, 1.0),
+                brightness: 320.0,
                 ..default()
             })
             // Before PerfPlugin: its finish() reads RaytracingActive.

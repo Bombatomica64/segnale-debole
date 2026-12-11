@@ -3480,7 +3480,11 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
             HudBox::ToastChip(i),
             Node { display: Display::None, column_gap: Val::Px(7.0), ..default() },
             children![
-                (HudText::Toast(i), hud_text("", TOAST_FONT, COLOR_TEXT)),
+                (
+                    HudText::Toast(i), text("", TOAST_FONT, COLOR_TEXT), crate::hud_fx::hud_shadow(TOAST_FONT),
+                    TextLayout::justify(Justify::Right),
+                    Node { max_width: Val::Px(328.0), ..default() },
+                ),
                 (HudBox::ToastPip(i), accent_bar(Node { width: Val::Px(RAIL_WIDTH), ..default() }, Color::NONE)),
             ],
         ));

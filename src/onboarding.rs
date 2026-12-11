@@ -187,12 +187,12 @@ fn tactical_callouts(
 
 /// The three rules of the bunker (short orbital-dispatch radio lines).
 pub const BRIEFING_RULES: [&str; 3] = [
-    "1. Follow the bars to the Signal Tower.",
-    "2. Kill Jammers & purple Dead-Zone demons.",
-    "3. Touch Tower mast (or E), survive, extract.",
+    "Follow the signal to the tower.",
+    "Break jammers to restore service.",
+    "Hold by the mast to start SOS.",
 ];
 /// Seconds the briefing card stays up (it never blocks input).
-pub const BRIEFING_SECS: f32 = 12.0;
+pub const BRIEFING_SECS: f32 = 7.0;
 /// Fade-out tail of the card.
 const BRIEFING_FADE_SECS: f32 = 1.2;
 
@@ -243,7 +243,7 @@ fn arm_and_spawn_briefing(
         return;
     }
     let boost = crate::hud::portrait_text_boost(ui_scale.map_or(1.0, |s| s.0));
-    let w = (560.0 * boost).min(1160.0);
+    let w = (360.0 * boost).min(1160.0);
     let card = commands
         .spawn((
             DespawnOnExit(AppState::Playing),
@@ -251,9 +251,8 @@ fn arm_and_spawn_briefing(
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(96.0),
-                left: Val::Percent(50.0),
+                left: Val::Px(18.0),
                 width: Val::Px(w),
-                margin: UiRect::left(Val::Px(-w * 0.5)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(5.0 * boost),
                 padding: UiRect::axes(Val::Px(16.0), Val::Px(10.0)),
@@ -264,11 +263,11 @@ fn arm_and_spawn_briefing(
             BackgroundColor(INK_BLACK.with_alpha(0.86)),
         ))
         .id();
-    commands.spawn((ChildOf(card), crate::hud::text("ORBITAL DISPATCH // RESCUE-07", 13.0 * boost, HAZARD_YELLOW)));
+    commands.spawn((ChildOf(card), crate::hud::text("RESCUE  /  07", 13.0 * boost, HAZARD_YELLOW)));
     for rule in BRIEFING_RULES {
-        commands.spawn((ChildOf(card), crate::hud::text(rule, 17.0 * boost, BONE_TEXT)));
+        commands.spawn((ChildOf(card), crate::hud::text(rule, 15.0 * boost, BONE_TEXT)));
     }
-    commands.spawn((ChildOf(card), crate::hud::text("TAP OR [H] TO DISMISS  //  AUTO-HIDES", 11.0 * boost, ASH_DIM)));
+    commands.spawn((ChildOf(card), crate::hud::text("TAP OR [H] TO DISMISS", 11.0 * boost, ASH_DIM)));
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

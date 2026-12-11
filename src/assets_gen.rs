@@ -1,4 +1,4 @@
-//! 100% procedural 64x64 retro pixel-art textures + shared materials and meshes.
+//! Procedural retro pixel-art textures + shared materials and meshes.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
@@ -29,6 +29,8 @@ pub struct GameAssets {
     pub beacon: Handle<StandardMaterial>,
     pub lamp: Handle<StandardMaterial>,
     // Textures (kept for UI / Milestone 2 viewmodels)
+    pub badge: Handle<StandardMaterial>,
+    pub strip: Handle<StandardMaterial>,
     pub tex_wall: Handle<Image>,
     pub tex_jammer: Handle<Image>,
     pub tex_tower: Handle<Image>,
@@ -152,18 +154,18 @@ impl FloorTheme {
             FloorTheme::RustBunker => FloorThemeSpec {
                 name: "RUST BUNKER",
                 sky_color: Color::srgb(0.32, 0.04, 0.03),
-                fog_color: Color::srgb(0.16, 0.025, 0.02),
-                fog_dir_color: Color::srgba(1.0, 0.3, 0.2, 0.4),
-                sun_color: Color::srgb(1.0, 0.35, 0.25),
-                sun_illuminance: 1800.0,
-                lamp_warm: Color::srgb(1.0, 0.62, 0.35),
-                lamp_accent: Color::srgb(0.9, 0.25, 0.2),
+                fog_color: Color::srgb(0.12, 0.16, 0.215),
+                fog_dir_color: Color::srgba(1.0, 0.5, 0.25, 0.28),
+                sun_color: Color::srgb(1.0, 0.74, 0.57),
+                sun_illuminance: 2550.0,
+                lamp_warm: Color::srgb(1.0, 0.68, 0.41),
+                lamp_accent: Color::srgb(0.26, 0.79, 1.0),
                 hazard_light_color: Color::srgb(1.0, 0.3, 0.05),
                 wall_tint: [1.0, 1.0, 1.0],
                 floor_tint: [1.0, 1.0, 1.0],
                 regolith_tint: [1.0, 1.0, 1.0],
                 trim: [222, 170, 20],
-                gunmetal: Color::srgb(0.17, 0.13, 0.11),
+                gunmetal: Color::srgb(0.21, 0.26, 0.31),
                 pit_ramp: [[30, 8, 6], [255, 90, 10], [255, 240, 120]],
                 pit_emissive: [6.0, 3.0, 1.0],
             },
@@ -227,15 +229,15 @@ impl FloorTheme {
                 fog_color: Color::srgb(0.07, 0.02, 0.09),
                 fog_dir_color: Color::srgba(0.7, 0.25, 0.9, 0.4),
                 sun_color: Color::srgb(0.75, 0.3, 0.85),
-                sun_illuminance: 1500.0,
-                lamp_warm: Color::srgb(1.0, 0.22, 0.3),
+                sun_illuminance: 2250.0,
+                lamp_warm: Color::srgb(1.0, 0.38, 0.32),
                 lamp_accent: Color::srgb(0.55, 0.45, 1.0),
                 hazard_light_color: Color::srgb(0.85, 0.2, 0.95),
                 wall_tint: [0.4, 0.36, 0.46],
                 floor_tint: [0.46, 0.42, 0.52],
                 regolith_tint: [0.42, 0.3, 0.4],
                 trim: [200, 30, 70],
-                gunmetal: Color::srgb(0.075, 0.06, 0.095),
+                gunmetal: Color::srgb(0.15, 0.13, 0.21),
                 pit_ramp: [[20, 4, 24], [170, 20, 100], [255, 130, 235]],
                 pit_emissive: [5.0, 1.0, 6.0],
             },
@@ -1026,17 +1028,17 @@ fn linear_scaled(c: Color, k: f32) -> LinearRgba {
     LinearRgba::rgb(l.red * k, l.green * k, l.blue * k)
 }
 
-fn build_theme_materials(theme: FloorTheme, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) -> ThemeMaterials {
+fn build_theme_materials(theme: FloorTheme, surfaces: &crate::station::Surfaces, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) -> ThemeMaterials {
     let spec = theme.spec();
-    let tex_wall = images.add(themed_wall_texture(&spec).into_image());
-    let tex_floor = images.add(tint_canvas(grated_floor_texture(), spec.floor_tint).into_image());
+    let tex_wall = surfaces.bulkhead.clone();
+    let tex_floor = surfaces.deck.clone();
     let tex_regolith = images.add(tint_canvas(regolith_texture(), spec.regolith_tint).into_image());
     let tex_catwalk = images.add(themed_catwalk_texture(&spec).into_image());
     let tex_pit = images.add(themed_pit_texture(&spec).into_image());
     let tex_ceiling = images.add(themed_ceiling_texture(&spec).into_image());
 
     // Wall blocks are unit-height cuboids scaled on Y; tile the texture so a
-    // 4m-wide face shows one 64px tile per 4m of height too.
+    // 4m-wide face shows one tile per 4m of height too.
     let wall_block_h = crate::level::CEILING_HEIGHT - crate::level::SLAB_BOTTOM;
     let tall_block_h = crate::level::ATRIUM_WALL_HEIGHT - crate::level::SLAB_BOTTOM;
     // Darker themes get a touch more metal sheen so silhouettes still read.
@@ -1045,6 +1047,14 @@ fn build_theme_materials(theme: FloorTheme, images: &mut Assets<Image>, material
     wall.uv_transform = Affine2::from_scale(Vec2::new(1.0, wall_block_h / CELL_SIZE));
     let mut wall_tall = textured(tex_wall, rough, metal);
     wall_tall.uv_transform = Affine2::from_scale(Vec2::new(1.0, tall_block_h / CELL_SIZE));
+    let tint = |rgb: [f32; 3]| {
+        let [r, g, b] = rgb.map(|c| 0.36 + 0.64 * c);
+        Color::srgb(r, g, b)
+    };
+    wall.base_color = tint(spec.wall_tint);
+    wall_tall.base_color = wall.base_color;
+    let mut deck = textured(tex_floor, 0.54, 0.26);
+    deck.base_color = tint(spec.floor_tint);
     let [er, eg, eb] = spec.pit_emissive;
     let lava = StandardMaterial {
         base_color_texture: Some(tex_pit.clone()),
@@ -1080,7 +1090,7 @@ fn build_theme_materials(theme: FloorTheme, images: &mut Assets<Image>, material
         theme,
         wall: materials.add(wall),
         wall_tall: materials.add(wall_tall),
-        floor: materials.add(textured(tex_floor, 0.85, 0.4)),
+        floor: materials.add(deck),
         regolith: materials.add(textured(tex_regolith, 0.95, 0.0)),
         catwalk: materials.add(textured(tex_catwalk, 0.6, 0.6)),
         ceiling: materials.add(textured(tex_ceiling, 0.9, 0.2)),
@@ -1202,7 +1212,8 @@ pub fn create_game_assets(
     let tex_jammer = images.add(flesh_wire_texture().into_image());
     let tex_tower = images.add(signal_panel_texture().into_image());
 
-    let themes = FloorTheme::ALL.map(|t| build_theme_materials(t, &mut images, &mut materials));
+    let surfaces = crate::station::Surfaces::new(&mut images);
+    let themes = FloorTheme::ALL.map(|t| build_theme_materials(t, &surfaces, &mut images, &mut materials));
     let rust = themes[0].clone();
 
     let jammer_core = StandardMaterial {
@@ -1239,6 +1250,12 @@ pub fn create_game_assets(
     let barrel_model = bake_barrel_model(&mut materials, &mut meshes);
     let pad_base_model = bake_pad_base(&mut materials, &mut meshes);
     let assets = GameAssets {
+        badge: materials.add(crate::station::sign_material(&mut images)),
+        strip: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.64, 0.94, 1.0),
+            emissive: LinearRgba::rgb(1.6, 4.0, 5.2),
+            ..default()
+        }),
         wall: rust.wall,
         wall_tall: rust.wall_tall,
         floor: rust.floor,
@@ -1347,7 +1364,8 @@ mod tests {
     fn every_theme_has_distinct_trim_and_accent_materials() {
         let mut images = Assets::<Image>::default();
         let mut materials = Assets::<StandardMaterial>::default();
-        let themes = FloorTheme::ALL.map(|t| build_theme_materials(t, &mut images, &mut materials));
+        let surfaces = crate::station::Surfaces::new(&mut images);
+        let themes = FloorTheme::ALL.map(|t| build_theme_materials(t, &surfaces, &mut images, &mut materials));
         let mut ids = std::collections::HashSet::new();
         for (i, a) in themes.iter().enumerate() {
             assert!(ids.insert(a.trim.id()) && ids.insert(a.accent_emissive.id()), "unique handles");
