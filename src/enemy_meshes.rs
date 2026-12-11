@@ -670,13 +670,18 @@ pub fn compute_joint_transforms_into(
             }
         }
         RigType::RigidSculpt if n >= 1 => {
-            // Heavy floating/armored sculpt (Carrier Daemon): subtle hover sway + core recoil.
-            out[0].translation = rest_local[0] + Vec3::new(0.03 * sway, 0.04 * breath, -0.06 * release);
-            out[0].rotation = Quat::from_euler(EulerRot::YXZ, 0.05 * sway, 0.10 * w_ease - 0.12 * release, 0.04 * sway);
-            for (idx, tf) in out[1..n].iter_mut().enumerate() {
-                let s = 1.0 + 0.05 * breath01 + 0.08 * w_ease;
-                tf.scale = Vec3::splat(s);
-                tf.rotation = Quat::from_rotation_y(0.12 * (t * 1.8 + idx as f32).sin());
+            // Heavy floating/armored sculpt (Carrier Daemon): hover sway + bone 1 jaw roar + bone 2+ furnace core pulse.
+            out[0].translation = rest_local[0] + Vec3::new(0.03 * sway, 0.05 * breath, -0.08 * release);
+            out[0].rotation = Quat::from_euler(EulerRot::YXZ, 0.05 * sway, 0.12 * w_ease - 0.14 * release, 0.04 * sway);
+            if n >= 2 {
+                let jaw_open = (0.06 + 0.10 * breath01 + 0.42 * w_ease + 0.18 * release).clamp(0.0, 0.50);
+                out[1].rotation = Quat::from_rotation_x(-jaw_open);
+                out[1].translation = rest_local[1] + Vec3::new(0.0, -0.04 * jaw_open, -0.015 * jaw_open);
+            }
+            for (idx, tf) in out[2..n].iter_mut().enumerate() {
+                let s = 1.0 + 0.06 * breath01 + 0.10 * w_ease;
+                tf.scale = Vec3::new(s, 1.0 + 0.04 * breath01, s * 1.03);
+                tf.rotation = Quat::from_rotation_y(0.04 * (t * 2.1 + idx as f32).sin());
             }
         }
         _ => {}

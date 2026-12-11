@@ -1600,9 +1600,23 @@ fn create_enemy_assets(
         let i = kind.index();
         let look = a.looks[i].clone();
         if let Some(lm) = loaded_meshes[i].take() {
-            a.source_part_counts[i] = 1;
+            // Preserve non-body gameplay telegraph rigs (Jammer antenna, Sniper rail-rifle,
+            // Carrier twin shoulder cannons & broadcast halo) alongside the sculpted body!
+            let (_body, rigs) = sculpt_model(kind, &a, &look.body[0], &look.eye);
+            let keep_rigs: Vec<RigModel> = rigs
+                .into_iter()
+                .filter(|(rk, _, _)| matches!(rk, RigKind::FiendEmitter | RigKind::SniperCannon | RigKind::BossCannon | RigKind::BossHalo))
+                .map(|(rk, mut rest, s)| {
+                    if rk == RigKind::SniperCannon {
+                        // Seat shoulder rail-cannon flush onto the sculpted Relay Sniper's right pauldron.
+                        rest.translation.y -= 0.16;
+                    }
+                    RigModel { kind: rk, rest, parts: s.bake(&mut meshes, Some(&look)) }
+                })
+                .collect();
+            a.source_part_counts[i] = 1 + keep_rigs.len();
             a.models[i] = vec![EnemyPart { mesh: lm.mesh, material: look.body[0].clone(), role: PartRole::Body }];
-            a.rigs[i] = Vec::new();
+            a.rigs[i] = keep_rigs;
             a.skeletons[i] = lm.skeleton;
             continue;
         }
@@ -2327,6 +2341,20 @@ pub fn spawn_enemy(
     }
     if let (Some(skel), Some(mesh_e)) = (&a.skeletons[kind.index()], skinned_target) {
         let live_skel = crate::enemy_meshes::spawn_skeleton(commands, pivot, mesh_e, skel);
+        // Phase Stalker keeps its glowing electric-violet wrist energy blades attached to
+        // ForearmL/ForearmR so blink-coil and slash telegraphs read unmistakably!
+        if kind == EnemyKind::PhaseStalker && live_skel.joints.len() > crate::enemy_meshes::BONE_FOREARM_R {
+            for (bone, side) in [(crate::enemy_meshes::BONE_FOREARM_L, -1.0f32), (crate::enemy_meshes::BONE_FOREARM_R, 1.0f32)] {
+                commands.spawn((
+                    ChildOf(live_skel.joints[bone]),
+                    Mesh3d(a.cube.clone()),
+                    MeshMaterial3d(a.phase_core.clone()),
+                    Transform::from_xyz(side * 0.14, -0.34, -0.14)
+                        .with_rotation(Quat::from_euler(EulerRot::YXZ, side * 0.12, -0.35, side * 0.18))
+                        .with_scale(Vec3::new(0.035, 0.56, 0.095)),
+                ));
+            }
+        }
         commands.entity(root).insert(live_skel);
     }
     let mut rig = EnemyRig::default();

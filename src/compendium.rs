@@ -852,6 +852,7 @@ fn spawn_compendium(
     window: Query<&Window, With<PrimaryWindow>>,
     enemy: Option<Res<EnemyAssets>>,
     stage: Option<Res<CompendiumAssets>>,
+    weapon_meshes: Option<Res<crate::weapon_meshes::SculptedWeaponAssets>>,
     tex: Option<Res<UiKitTextures>>,
     msaa: Option<Res<crate::perf::RenderMsaa>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -930,6 +931,20 @@ fn spawn_compendium(
             }
             if let (Some(skel), Some(mesh_e)) = (&ea.skeletons[kind.index()], skinned_target) {
                 let live_skel = crate::enemy_meshes::spawn_skeleton(&mut commands, body, mesh_e, skel);
+                if kind == EnemyKind::PhaseStalker && live_skel.joints.len() > crate::enemy_meshes::BONE_FOREARM_R {
+                    let blade_mat = showcase_material(&ea.phase_core, &mut materials, &mut fwd_cache);
+                    for (bone, side) in [(crate::enemy_meshes::BONE_FOREARM_L, -1.0f32), (crate::enemy_meshes::BONE_FOREARM_R, 1.0f32)] {
+                        commands.spawn((
+                            ChildOf(live_skel.joints[bone]),
+                            overlay.clone(),
+                            Mesh3d(ea.cube.clone()),
+                            MeshMaterial3d(blade_mat.clone()),
+                            Transform::from_xyz(side * 0.14, -0.34, -0.14)
+                                .with_rotation(Quat::from_euler(EulerRot::YXZ, side * 0.12, -0.35, side * 0.18))
+                                .with_scale(Vec3::new(0.035, 0.56, 0.095)),
+                        ));
+                    }
+                }
                 commands.entity(holder).insert(live_skel);
             }
             let mut anim = ExhibitAnim { kind, body: Some(body), pivots: [None; MAX_RIGS], preview: None, phase: kind.index() as f32 * 1.7 };
@@ -947,7 +962,7 @@ fn spawn_compendium(
     // Guns: the real sculpted viewmodels, built by the viewmodel code itself.
     let (s, lift) = ExhibitId::Shotgun.framing();
     let rack = commands.spawn((ChildOf(table), Transform::from_translation(lift).with_scale(Vec3::splat(s)), Visibility::default())).id();
-    let guns = weapons::spawn_gun_showcase(&mut commands, rack, &mut meshes, &mut materials, &mut images);
+    let guns = weapons::spawn_gun_showcase(&mut commands, rack, &mut meshes, &mut materials, &mut images, weapon_meshes.as_deref());
     for (pivot, id) in guns.into_iter().zip(ExhibitId::ARMORY) {
         commands.entity(pivot).insert((ExhibitModel(id), vis(id)));
     }

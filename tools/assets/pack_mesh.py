@@ -69,8 +69,13 @@ def align_mesh_to_segnale(
     mesh: trimesh.Trimesh,
     target_height: float,
     yaw_deg: float = 0.0,
+    base_y: float = 0.0,
+    center_y: bool = False,
+    weapon_length: float | None = None,
+    weapon_z_center: float = -0.18,
+    weapon_y_center: float = 0.0,
 ) -> trimesh.Trimesh:
-    """Rotate, prune stray micro-debris, center X/Z, place feet at y = 0, and scale height."""
+    """Rotate, prune stray micro-debris, center, and scale to enemy height or weapon Z-length."""
     m = mesh.copy()
     # Drop tiny floating decimation debris (< 1% of faces) while keeping intentional large parts.
     comps = m.split(only_watertight=False)
@@ -87,18 +92,31 @@ def align_mesh_to_segnale(
 
     bounds = m.bounds  # [[minx, miny, minz], [maxx, maxy, maxz]]
     size = bounds[1] - bounds[0]
-    height = float(size[1])
-    if height < 1e-5:
-        raise ValueError("Degenerate mesh with zero height")
-    scale = target_height / height
     cx = 0.5 * (bounds[0, 0] + bounds[1, 0])
+    cy = 0.5 * (bounds[0, 1] + bounds[1, 1])
     cz = 0.5 * (bounds[0, 2] + bounds[1, 2])
     min_y = float(bounds[0, 1])
 
     verts = m.vertices.copy()
-    verts[:, 0] = (verts[:, 0] - cx) * scale
-    verts[:, 1] = (verts[:, 1] - min_y) * scale
-    verts[:, 2] = (verts[:, 2] - cz) * scale
+    if weapon_length is not None and weapon_length > 0.0:
+        z_span = float(size[2])
+        if z_span < 1e-5:
+            raise ValueError("Degenerate weapon mesh with zero Z span")
+        scale = weapon_length / z_span
+        verts[:, 0] = (verts[:, 0] - cx) * scale
+        verts[:, 1] = (verts[:, 1] - cy) * scale + weapon_y_center
+        verts[:, 2] = (verts[:, 2] - cz) * scale + weapon_z_center
+    else:
+        height = float(size[1])
+        if height < 1e-5:
+            raise ValueError("Degenerate mesh with zero height")
+        scale = target_height / height
+        verts[:, 0] = (verts[:, 0] - cx) * scale
+        if center_y:
+            verts[:, 1] = (verts[:, 1] - cy) * scale + base_y
+        else:
+            verts[:, 1] = (verts[:, 1] - min_y) * scale + base_y
+        verts[:, 2] = (verts[:, 2] - cz) * scale
     m.vertices = verts
     m.fix_normals()
     return m
@@ -380,7 +398,7 @@ def bake_multiview_uv_texture(
     atlas.add_mesh(v_raw, f_raw, n_raw)
     pack = xatlas.PackOptions()
     pack.resolution = tex_size
-    pack.padding = 4 if tex_size >= 512 else 2
+    pack.padding = 8 if tex_size >= 1024 else (4 if tex_size >= 512 else 2)
     pack.bilinear = True
     pack.rotate_charts = True
     atlas.generate(pack_options=pack)
@@ -577,6 +595,11 @@ def main() -> None:
     ap.add_argument("--glb", type=Path, required=True, help="Input .glb mesh from Hunyuan3D-2mv.")
     ap.add_argument("--slug", required=True, help="Enemy slug (e.g. hell_baron).")
     ap.add_argument("--height", type=float, default=3.35, help="Target model height in meters (feet to top).")
+    ap.add_argument("--weapon-length", type=float, default=None, help="Scale weapon by total Z length instead of Y height.")
+    ap.add_argument("--weapon-z-center", type=float, default=-0.18, help="Weapon Z center in viewmodel space.")
+    ap.add_argument("--weapon-y-center", type=float, default=0.0, help="Weapon Y center in viewmodel space.")
+    ap.add_argument("--base-y", type=float, default=0.0, help="Vertical offset for mesh bottom (or center if --center-y).")
+    ap.add_argument("--center-y", action="store_true", help="Center mesh vertically around --base-y (e.g. Cacodemon).")
     ap.add_argument("--yaw-deg", type=float, default=180.0, help="Yaw rotation to make character face -Z.")
     ap.add_argument("--front", type=Path, default=None, help="Front view PNG for orthographic UV bake.")
     ap.add_argument("--side", type=Path, default=None, help="Left-facing side view PNG.")
@@ -592,7 +615,16 @@ def main() -> None:
     loaded = trimesh.load(args.glb, force="mesh")
     if isinstance(loaded, trimesh.Scene):
         loaded = trimesh.util.concatenate(list(loaded.geometry.values()))
-    mesh = align_mesh_to_segnale(loaded, target_height=args.height, yaw_deg=args.yaw_deg)
+    mesh = align_mesh_to_segnale(
+        loaded,
+        target_height=args.height,
+        yaw_deg=args.yaw_deg,
+        base_y=args.base_y,
+        center_y=args.center_y,
+        weapon_length=args.weapon_length,
+        weapon_z_center=args.weapon_z_center,
+        weapon_y_center=args.weapon_y_center,
+    )
 
     # Use existing baked texture if present, otherwise bake from our 3 Nano Banana views.
     albedo_img: Image.Image | None = None
@@ -628,9 +660,10 @@ def main() -> None:
         em_lit = float(np.mean(np.any(np.asarray(em) > 0, axis=-1)))
         if em_lit > 0.0005:
             em_png = args.out_dir / f"{args.slug}_emissive.png"
-            # Cap emissive at 256px (crisp under bloom, tiny compressed PNG).
-            if em.width > 256:
-                em = em.resize((256, 256), Image.Resampling.LANCZOS)
+            # Cap emissive at 512px for weapons, 256px for enemies (tiny compressed PNG).
+            em_cap = 512 if args.weapon_length is not None else 256
+            if em.width > em_cap:
+                em = em.resize((em_cap, em_cap), Image.Resampling.LANCZOS)
             em.save(em_png, optimize=True)
             print(f"Wrote {em_png} ({em_png.stat().st_size} B, lit={em_lit:.2%})")
             if args.write_rgba:

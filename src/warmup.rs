@@ -333,14 +333,15 @@ fn enemy_combos(out: &mut Vec<WarmCombo>, ea: &EnemyAssets) {
     // the Floor 5 boss) with every state / hit-flash look on its baked parts.
     for kind in EnemyKind::ALL {
         let i = kind.index();
-        let (meshes, mut mats) = part_handles(ea.models[i].iter().chain(ea.rigs[i].iter().flat_map(|r| r.parts.iter())));
+        let (body_meshes, mut body_mats) = part_handles(ea.models[i].iter());
+        let (rig_meshes, rig_mats) = part_handles(ea.rigs[i].iter().flat_map(|r| r.parts.iter()));
         let look = ea.look(kind);
-        mats.extend(look.body.iter().cloned());
-        mats.extend(look.flash.iter().flatten().cloned());
-        mats.extend([look.eye.clone(), look.eye_enraged.clone()]);
+        body_mats.extend(look.body.iter().cloned());
+        body_mats.extend(look.flash.iter().flatten().cloned());
+        body_mats.extend([look.eye.clone(), look.eye_enraged.clone()]);
         if let Some(skel) = &ea.skeletons[i] {
-            for mesh in &meshes {
-                for material in &mats {
+            for mesh in &body_meshes {
+                for material in &body_mats {
                     out.push(WarmCombo {
                         mesh: mesh.clone(),
                         material: material.clone(),
@@ -349,8 +350,16 @@ fn enemy_combos(out: &mut Vec<WarmCombo>, ea: &EnemyAssets) {
                     });
                 }
             }
+            if !rig_meshes.is_empty() {
+                let mut all_rig_mats = rig_mats;
+                all_rig_mats.extend(body_mats.iter().cloned());
+                cross(out, WarmLayer::World, &rig_meshes, &all_rig_mats);
+            }
         } else {
-            cross(out, WarmLayer::World, &meshes, &mats);
+            let mut all_meshes = body_meshes;
+            all_meshes.extend(rig_meshes);
+            body_mats.extend(rig_mats);
+            cross(out, WarmLayer::World, &all_meshes, &body_mats);
         }
     }
     pairs(out, WarmLayer::World, ea.pylon_model.iter().chain(&ea.pylon_ring.parts).map(|p| (&p.mesh, &p.material)));

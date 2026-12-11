@@ -138,14 +138,23 @@ def compute_skin_weights(
     u_faces = inv[faces]
     n_u = len(u_pos)
 
-    h = float(u_pos[:, 1].max() - u_pos[:, 1].min())
+    y_min = float(u_pos[:, 1].min())
+    y_max = float(u_pos[:, 1].max())
+    h = y_max - y_min
     ref_h = float(preset.get("ref_height", h))
     s = h / ref_h
+    y_origin_mode = preset.get("y_origin", "zero")
+    y0 = 0.0 if y_origin_mode == "zero" else (y_min if y_origin_mode == "min" else 0.5 * (y_min + y_max))
+    # Work in preset-origin Y space (y_rel = y - y0) while storing real mesh bind_pos (+y0).
+    u_rel = u_pos.copy()
+    u_rel[:, 1] -= y0
 
     bones = preset["bones"]
     n_bones = len(bones)
     parents = [int(b["parent"]) for b in bones]
-    bind_pos = np.array([b["bind_pos"] for b in bones], dtype=np.float32) * s
+    bind_rel = np.array([b["bind_pos"] for b in bones], dtype=np.float32) * s
+    bind_pos = bind_rel.copy()
+    bind_pos[:, 1] += y0
 
     graph, lap_step, median_edge = _build_mesh_graph(u_pos, u_faces)
 
@@ -171,10 +180,10 @@ def compute_skin_weights(
             mask_bones.append(b_idx)
             continue
         body_bones.append(b_idx)
-        a = bind_pos[b_idx]
+        a = bind_rel[b_idx]
         c = np.array(b["seg_end"], dtype=np.float32) * s
-        euclid = _point_to_segment_dist(u_pos, a, c)
-        filt = _box_mask(u_pos, b.get("seed_box", {}), s)
+        euclid = _point_to_segment_dist(u_rel, a, c)
+        filt = _box_mask(u_rel, b.get("seed_box", {}), s)
         cand = np.where(filt)[0]
         if len(cand) == 0:
             raise RuntimeError(
@@ -228,7 +237,7 @@ def compute_skin_weights(
         cap_box = b.get("rigid_cap_box")
         if not cap_box:
             continue
-        cap = _box_mask(u_pos, cap_box, s) & (weights[:, b_idx] > 0.35)
+        cap = _box_mask(u_rel, cap_box, s) & (weights[:, b_idx] > 0.35)
         if np.any(cap):
             # Sharpen dominant arm ownership smoothly on outer armor plates.
             boost = np.clip((weights[cap, b_idx] - 0.35) / 0.35, 0.0, 1.0) * 0.72
@@ -241,7 +250,7 @@ def compute_skin_weights(
         jm = b.get("jaw_mask")
         if not jm:
             raise RuntimeError(f"Mask bone {b_idx} ({b['name']!r}) is missing 'jaw_mask' in preset.")
-        y, z = u_pos[:, 1], u_pos[:, 2]
+        y, z = u_rel[:, 1], u_rel[:, 2]
         jy = _smoothstep(jm["y_lo"][0] * s, jm["y_lo"][1] * s, y) * (
             1.0 - _smoothstep(jm["y_hi"][0] * s, jm["y_hi"][1] * s, y)
         )

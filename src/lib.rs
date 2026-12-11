@@ -50,6 +50,7 @@ pub mod trials;
 pub mod upgrade_art;
 pub mod upgrades;
 pub mod warmup;
+pub mod weapon_meshes;
 pub mod weapons;
 
 use std::time::Duration;
