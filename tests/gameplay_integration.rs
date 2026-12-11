@@ -2340,8 +2340,8 @@ fn perf_multi_floor_budgets_and_tick_timing() {
         let floor = g.floor;
         godmode(&mut app);
         step(&mut app, 3);
-        // Assets<Mesh>: everything but this floor's own meshes is constant.
-        let per_floor = count::<LevelBatch>(&mut app) + count::<DemonJammer>(&mut app) + count::<SignalRingFx>(&mut app);
+        // Only level batches and the contour ring vary. Jammers share their startup mesh.
+        let per_floor = count::<LevelBatch>(&mut app) + count::<SignalRingFx>(&mut app);
         let fixed = mesh_count(&app) - per_floor;
         match static_meshes {
             None => static_meshes = Some(fixed),
@@ -2415,7 +2415,7 @@ fn perf_multi_floor_budgets_and_tick_timing() {
     tap(&mut app, KeyCode::Enter);
     step(&mut app, 6);
     assert_eq!(app_state(&app), AppState::Playing);
-    let per_floor_run2 = count::<LevelBatch>(&mut app) + count::<DemonJammer>(&mut app) + count::<SignalRingFx>(&mut app);
+    let per_floor_run2 = count::<LevelBatch>(&mut app) + count::<SignalRingFx>(&mut app);
     let fixed_run2 = mesh_count(&app) - per_floor_run2;
     assert_eq!(material_count(&app), mats0, "second run leaked StandardMaterials across MainMenu reset");
     assert_eq!(fixed_run2, static_meshes.unwrap(), "second run leaked Assets<Mesh> across MainMenu reset");

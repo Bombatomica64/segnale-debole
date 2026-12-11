@@ -36,6 +36,7 @@ pub struct GameAssets {
     pub tex_tower: Handle<Image>,
     // Meshes
     pub beacon_mesh: Handle<Mesh>,
+    pub jammer_shell: Handle<Mesh>,
     pub jammer_core_mesh: Handle<Mesh>,
     /// Small reusable shapes for Milestone 2 (projectiles, gibs, pickups).
     pub sphere_small: Handle<Mesh>,
@@ -1272,7 +1273,8 @@ pub fn create_game_assets(
         tex_jammer,
         tex_tower,
         beacon_mesh: meshes.add(Sphere::new(0.55)),
-        jammer_core_mesh: meshes.add(Sphere::new(0.6)),
+        jammer_shell: meshes.add(crate::relay::infection()),
+        jammer_core_mesh: meshes.add(crate::sculpt::ridged_sphere(Vec3::splat(0.62), 14, 24, 0.075, 7.0, false)),
         sphere_small: meshes.add(Sphere::new(0.2)),
         cube_small: meshes.add(Cuboid::new(0.3, 0.3, 0.3)),
         themes,

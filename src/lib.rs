@@ -43,6 +43,7 @@ pub mod rumble;
 pub mod sculpt;
 pub mod shader_patch;
 pub mod signal;
+mod relay;
 mod station;
 pub mod state;
 pub mod style;

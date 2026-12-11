@@ -4,7 +4,6 @@
 //! `[z*CELL_SIZE, (z+1)*CELL_SIZE]` on Z. `y` is up. "North" is `-Z`, "East" is `+X`.
 
 use std::collections::VecDeque;
-use std::f32::consts::{FRAC_PI_2, PI};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -13,8 +12,8 @@ use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 
-use crate::assets_gen::{FloorTheme, GameAssets, ThemeMaterials};
-use crate::mesh_batch::{MaterialBatches, MeshBatch};
+use crate::assets_gen::{FloorTheme, GameAssets};
+use crate::mesh_batch::MaterialBatches;
 use crate::state::{AppState, GameSet, RunStats};
 
 pub const CELL_SIZE: f32 = 4.0;
@@ -1437,11 +1436,6 @@ struct LevelSourceMeshes {
     pillar: Mesh,
     lamp: Mesh,
     ramp: Mesh,
-    tower_mast: Mesh,
-    tower_panel: Mesh,
-    tower_arm: Mesh,
-    jammer_stalk: Mesh,
-    antenna: Mesh,
 }
 
 impl LevelSourceMeshes {
@@ -1452,11 +1446,6 @@ impl LevelSourceMeshes {
             pillar: Mesh::from(Cylinder::new(PILLAR_RADIUS, 1.0)),
             lamp: Mesh::from(Cuboid::new(0.9, 0.12, 0.4)),
             ramp: ramp_wedge_mesh(CELL_SIZE, CATWALK_HEIGHT),
-            tower_mast: Mesh::from(Cylinder::new(TOWER_MAST_RADIUS * 0.8, 1.0)),
-            tower_panel: Mesh::from(Cuboid::new(1.0, 2.4, 0.12)),
-            tower_arm: Mesh::from(Cuboid::new(4.0, 0.2, 0.2)),
-            jammer_stalk: Mesh::from(Cylinder::new(0.35, 2.4)),
-            antenna: Mesh::from(Cylinder::new(0.05, 1.6)),
         }
     }
 }
@@ -1715,12 +1704,12 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
     batches.merge(&a.lamp, arch.lamp);
 
     crate::station::fit_out(g, assets, &mut batches);
-    spawn_signal_tower(commands, g, assets, a, &src, &mut batches);
+    spawn_signal_tower(commands, g, assets, &mut batches);
     for (origin, mesh, mat) in batches.finish_chunked(meshes, level_chunk_size(), LEVEL_CHUNK_MIN_VERTICES) {
         commands.spawn((LevelEntity, LevelBatch, Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(origin)));
     }
     for &j in &g.jammers {
-        spawn_jammer(commands, g, assets, &src, meshes, j);
+        spawn_jammer(commands, g, assets, j);
     }
     for pad in &g.jump_pads {
         spawn_jump_pad(commands, g, assets, pad);
@@ -1765,34 +1754,11 @@ pub fn spawn_barrel(commands: &mut Commands, a: &GameAssets, pos: Vec3) {
         });
 }
 
-fn spawn_signal_tower(commands: &mut Commands, g: &LevelGrid, assets: &GameAssets, a: &ThemeMaterials, src: &LevelSourceMeshes, batches: &mut MaterialBatches) {
+fn spawn_signal_tower(commands: &mut Commands, g: &LevelGrid, assets: &GameAssets, batches: &mut MaterialBatches) {
     let base = g.tower_world();
     let mast_h = 14.0;
     let beacon = base + Vec3::Y * (mast_h + 0.6);
-    // The static mast, signal panels and cross arms join the level batches
-    // (baked at their world placement under the tower root).
-    let at = |local: Transform| Transform::from_translation(base).mul_transform(local);
-    batches.add(&src.tower_mast, &a.wall, at(Transform::from_xyz(0.0, mast_h * 0.5, 0.0).with_scale(Vec3::new(1.0, mast_h, 1.0))));
-    // Emissive signal panels around the mast.
-    for k in 0..4 {
-        let ang = k as f32 * FRAC_PI_2;
-        for level in 0..3 {
-            let y = 2.5 + level as f32 * 4.0;
-            batches.add(
-                &src.tower_panel,
-                &assets.tower_panel,
-                at(Transform::from_translation(Quat::from_rotation_y(ang) * Vec3::new(0.0, y, -0.85)).with_rotation(Quat::from_rotation_y(ang))),
-            );
-        }
-    }
-    // Cross arms.
-    for level in 0..3 {
-        batches.add(
-            &src.tower_arm,
-            &a.catwalk,
-            at(Transform::from_xyz(0.0, 4.5 + level as f32 * 4.0, 0.0).with_rotation(Quat::from_rotation_y(level as f32 * PI / 3.0))),
-        );
-    }
+    crate::relay::build_mast(g, assets, batches);
     commands
         .spawn((
             LevelEntity,
@@ -1828,22 +1794,9 @@ fn spawn_signal_tower(commands: &mut Commands, g: &LevelGrid, assets: &GameAsset
         });
 }
 
-fn spawn_jammer(commands: &mut Commands, g: &LevelGrid, a: &GameAssets, src: &LevelSourceMeshes, meshes: &mut Assets<Mesh>, c: IVec2) {
+fn spawn_jammer(commands: &mut Commands, g: &LevelGrid, a: &GameAssets, c: IVec2) {
     let base = g.cell_center(c);
     let phase = (c.x * 7 + c.y * 13) as f32 * 0.37;
-    // Stalk + 3 antennas share the flesh material: one baked mesh per jammer
-    // (its handle lives on the jammer's child and drops with it).
-    let mut shell = MeshBatch::new();
-    shell.append(&src.jammer_stalk, &Transform::from_xyz(0.0, 1.2, 0.0));
-    for k in 0..3 {
-        let ang = k as f32 * 2.0 * PI / 3.0 + phase;
-        shell.append(
-            &src.antenna,
-            &Transform::from_translation(Vec3::new(ang.cos() * 0.35, 3.6, ang.sin() * 0.35))
-                .with_rotation(Quat::from_rotation_z(0.35 * ang.cos()) * Quat::from_rotation_x(0.35 * ang.sin())),
-        );
-    }
-    let shell = meshes.add(shell.build().expect("jammer shell"));
     commands
         .spawn((
             LevelEntity,
@@ -1852,7 +1805,7 @@ fn spawn_jammer(commands: &mut Commands, g: &LevelGrid, a: &GameAssets, src: &Le
             Visibility::default(),
         ))
         .with_children(|j| {
-            j.spawn((Mesh3d(shell), MeshMaterial3d(a.jammer.clone()), Transform::IDENTITY));
+            j.spawn((Mesh3d(a.jammer_shell.clone()), MeshMaterial3d(a.jammer.clone()), Transform::from_rotation(Quat::from_rotation_y(phase))));
             j.spawn((
                 JammerCore { phase },
                 Mesh3d(a.jammer_core_mesh.clone()),
