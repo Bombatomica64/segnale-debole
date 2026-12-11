@@ -1452,11 +1452,21 @@ fn create_enemy_assets(
             eye(Color::srgb(1.0, 0.6, 0.08), LinearRgba::rgb(6.0, 2.6, 0.1)),
         ),
     ];
+    let mut loaded_meshes: [Option<crate::enemy_meshes::LoadedEnemyMesh>; KIND_COUNT] =
+        std::array::from_fn(|idx| crate::enemy_meshes::load_enemy_mesh(EnemyKind::ALL[idx], &mut meshes, &mut images));
+
     let looks = std::array::from_fn(|idx| {
         let kind = EnemyKind::ALL[idx];
         let (mut body, eye_tpl) = templates[idx].clone();
-        let tex_override = crate::enemy_textures::load_override(kind, &mut images);
-        let emissive_map = if let Some(ov) = tex_override {
+        let emissive_map = if let Some(lm) = &loaded_meshes[idx] {
+            // Sculpted 3D mesh override: unique 0..1 UVs + pre-baked PBR albedo/emissive.
+            body.base_color = Color::WHITE;
+            body.base_color_texture = Some(lm.albedo.clone());
+            body.uv_transform = Affine2::IDENTITY;
+            body.perceptual_roughness = 0.76;
+            body.metallic = 0.12;
+            lm.emissive.clone()
+        } else if let Some(ov) = crate::enemy_textures::load_override(kind, &mut images) {
             // Starglade textures are pre-colored and OKLab-locked: use neutral white
             // base_color so the procedural greyscale tint does not double-darken them.
             body.base_color = Color::WHITE;
@@ -1561,6 +1571,12 @@ fn create_enemy_assets(
     for kind in EnemyKind::ALL {
         let i = kind.index();
         let look = a.looks[i].clone();
+        if let Some(lm) = loaded_meshes[i].take() {
+            a.source_part_counts[i] = 1;
+            a.models[i] = vec![EnemyPart { mesh: lm.mesh, material: look.body[0].clone(), role: PartRole::Body }];
+            a.rigs[i] = Vec::new();
+            continue;
+        }
         let (body, rigs) = sculpt_model(kind, &a, &look.body[0], &look.eye);
         a.source_part_counts[i] = body.parts + rigs.iter().map(|(_, _, s)| s.parts).sum::<usize>();
         a.models[i] = body.bake(&mut meshes, Some(&look));

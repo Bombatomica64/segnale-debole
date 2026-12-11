@@ -171,3 +171,17 @@ Pricing benchmark from Starglade's verified runs: **~$0.06 per 2K image** (~40 s
 | **Full Roster (with 2 candidates + reroll buffer)** | All 7 enemies + 3 shared trims (`baron_gold`, `gunmetal`, `hazard`) | 2× albedo candidates + 1× normal map (selected winner) | **~30 calls** | **~$1.80** | ~10–15 min |
 
 > **Spend Rule:** Never exceed the small test (~10 calls max) without Lorenzo's explicit approval after inspecting the before/after in-game screenshots.
+
+---
+
+## 8. Full 3D Sculpted Mesh Extension (Local GPU, $0 API Cost)
+
+Beyond re-texturing the existing procedural `sculpt.rs` primitives, the same Starglade style-key method can replace the enemy 3D models themselves with zero external API spend:
+
+1. **Multi-view turnaround (Nano Banana):** Generate a flat-lit 16:9 orthographic Front / Side / Back turnaround sheet in a neutral A-pose (using the approved stylized Hell Baron turnaround as the single style key for all 7 enemies so proportions, line weight, and shading planes stay unified).
+2. **Multi-view Image-to-3D (`Hunyuan3D-2mv` on local 8 GB NVIDIA GPU):** Run `tencent/Hunyuan3D-2mv` (`hunyuan3d-dit-v2-mv`, `fp16`, ~5.8–7.6 GB VRAM) on the 3 cropped views (`front`, `left`, `back`) to reconstruct a watertight sculpted mesh (~370k raw tris), then decimate cleanly via PyMeshLab Quadric Edge Collapse to **~6,500 triangles** (~115 KB `.glb`).
+3. **4-View UV Bake & `.smesh` Packing (`tools/assets/pack_mesh.py`):**
+   - Unwraps the decimated mesh with `xatlas`, projects the 4 orthographic Nano Banana views (Front, Back, Left, mirrored Right) with depth-tested visibility + normal-angle blending + gutter dilation, harmonizes in OKLab, and extracts glowing molten/optic pixels into `_emissive.rgba`.
+   - Writes a compact `SMH1` binary mesh (`assets/enemies/<slug>.smesh`, ~247 KB at 6.5k tris) plus `<slug>_albedo.rgba` and optional `<slug>_emissive.rgba`.
+4. **Synchronous Bevy Loader (`src/enemy_meshes.rs`):** Loads `.smesh` + `.rgba` synchronously inside `create_enemy_assets` with zero new Cargo crates (identical on Desktop, WebGL2/WASM, and Android), plugging directly into `EnemyPart { role: PartRole::Body }` so hit-flash, Dead-Zone enrage, Ping marks, stun, stagger, and the Bestiary turntable work automatically. Toggle at runtime on native via `SEGNALE_ENEMY_MESH_DIR=<dir>` or `SEGNALE_ENEMY_MESH=procedural`.
+
