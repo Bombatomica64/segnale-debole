@@ -1162,7 +1162,7 @@ impl Plugin for LevelPlugin {
 
 /// (Re)build the labyrinth when the run's floor differs from the current grid.
 #[allow(clippy::too_many_arguments)]
-pub fn build_level_if_needed(
+pub(crate) fn build_level_if_needed(
     mut commands: Commands,
     run: Res<RunStats>,
     grid: Option<Res<LevelGrid>>,
@@ -1170,6 +1170,7 @@ pub fn build_level_if_needed(
     assets: Res<GameAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
     images: Option<ResMut<Assets<Image>>>,
+    crater: Option<Res<crate::crater::Crater>>,
     baked: Option<Res<crate::baked_light::BakedLighting>>,
     rt: Option<Res<crate::raytracing::RaytracingActive>>,
 ) {
@@ -1206,6 +1207,9 @@ pub fn build_level_if_needed(
         _ => StaticLights::RealTime,
     };
     spawn_level_geometry(&mut commands, &g, &assets, &mut meshes, lights);
+    if let Some(crater) = crater {
+        crater.spawn(&mut commands, g.tower_world());
+    }
     info!(
         "Floor {} built: {}x{} cells, {} jammers, {} lights (seed {:#x})",
         g.floor,
