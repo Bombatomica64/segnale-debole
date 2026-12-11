@@ -1530,7 +1530,9 @@ fn spawn_gun_models(
     // ---- Weapon 1: Mars Combat Pump Shotgun ----
     let sg = commands.spawn((ChildOf(wroot), GunModel(Weapon::Shotgun), Transform::default(), Visibility::default())).id();
     if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Shotgun)) {
-        commands.spawn(vm_part(sg, &wm.mesh, &wm.material, Vec3::ZERO, Vec3::ONE, id));
+        // Compact viewmodel framing (leaves plenty of clear sightline while keeping full silhouette).
+        let (off, sc) = if hands { (Vec3::new(0.035, -0.035, -0.05), Vec3::splat(0.74)) } else { (Vec3::ZERO, Vec3::splat(0.92)) };
+        commands.spawn(vm_part(sg, &wm.mesh, &wm.material, off, sc, id));
         if hands {
             vb.part(sg, &src.cap, &glove, Vec3::new(0.012, -0.112, 0.082), Vec3::new(0.076, 0.052, 0.078), Quat::from_rotation_x(-0.35));
             vb.part(sg, &knuckle_plate, &glove_plate, Vec3::new(0.036, -0.096, 0.065), one, Quat::from_rotation_x(-0.3));
@@ -1704,7 +1706,8 @@ fn spawn_gun_models(
     // ---- Weapon 2: UAC Plasma Repeater (twin-rail sci-fi accelerator) ----
     let pl = commands.spawn((ChildOf(wroot), GunModel(Weapon::Plasma), Transform::default(), Visibility::Hidden)).id();
     if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Plasma)) {
-        commands.spawn(vm_part(pl, &wm.mesh, &wm.material, Vec3::ZERO, Vec3::ONE, id));
+        let (off, sc) = if hands { (Vec3::new(0.035, -0.030, -0.05), Vec3::splat(0.76)) } else { (Vec3::ZERO, Vec3::splat(0.92)) };
+        commands.spawn(vm_part(pl, &wm.mesh, &wm.material, off, sc, id));
         if hands {
             vb.part(pl, &src.cap, &glove, Vec3::new(0.012, -0.112, 0.045), Vec3::new(0.076, 0.052, 0.078), Quat::from_rotation_x(-0.3));
             vb.part(pl, &knuckle_plate, &glove_plate, Vec3::new(0.036, -0.096, 0.03), one, Quat::from_rotation_x(-0.28));
@@ -1831,7 +1834,8 @@ fn spawn_gun_models(
     // ---- Weapon 3: Signal-Mortar (heavy Mars industrial launcher) ----
     let rk = commands.spawn((ChildOf(wroot), GunModel(Weapon::Rocket), Transform::default(), Visibility::Hidden)).id();
     if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Rocket)) {
-        commands.spawn(vm_part(rk, &wm.mesh, &wm.material, Vec3::ZERO, Vec3::ONE, id));
+        let (off, sc) = if hands { (Vec3::new(0.055, -0.055, -0.10), Vec3::splat(0.56)) } else { (Vec3::ZERO, Vec3::splat(0.78)) };
+        commands.spawn(vm_part(rk, &wm.mesh, &wm.material, off, sc, id));
         if hands {
             vb.part(rk, &src.cap, &glove, Vec3::new(0.012, -0.125, -0.02), Vec3::new(0.076, 0.052, 0.078), Quat::from_rotation_x(-0.28));
             vb.part(rk, &knuckle_plate, &glove_plate, Vec3::new(0.036, -0.108, -0.035), one, Quat::from_rotation_x(-0.25));

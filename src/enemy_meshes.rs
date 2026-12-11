@@ -525,7 +525,7 @@ pub fn spawn_skeleton(
 /// to non-leaf hierarchy bones (`BONE_SPINE`), so child joints (head, horns,
 /// arms) never experience shear under rotation.
 pub fn compute_joint_transforms_into(
-    _kind: EnemyKind,
+    kind: EnemyKind,
     rig_type: RigType,
     a: &EnemyAnimInput,
     rest_local: &[Vec3],
@@ -569,14 +569,24 @@ pub fn compute_joint_transforms_into(
             let s_sin = stride.sin() * speed.min(1.0);
             let s_cos = stride.cos() * speed.min(1.0);
 
-            // 0: Pelvis — weight shift, breath bob, stride bounce, wind-up crouch.
-            let crouch = if stunned { 0.14 } else { 0.14 * w_ease };
+            // Distinct per-archetype combat-ready stance so NO demon ever stands in a neutral A/T-pose!
+            // (crouch_y, spine_hunch, spine_twist, head_counter, arm_tuck, arm_fwd, elbow_bend, knee_bend, stance_split)
+            let (base_crouch, base_hunch, base_twist, base_head, arm_tuck, arm_fwd, elbow_bend, knee_bend, stance_split) = match kind {
+                EnemyKind::Imp => (0.14, -0.26, 0.08, 0.24, 0.24, 0.48, 0.72, 0.24, 0.14),
+                EnemyKind::PhaseStalker => (0.15, -0.24, 0.20, 0.22, 0.26, 0.42, 0.82, 0.26, 0.22),
+                EnemyKind::JammerFiend => (0.09, -0.12, -0.06, 0.10, 0.22, 0.36, 0.62, 0.16, 0.10),
+                EnemyKind::RelaySniper => (0.05, -0.06, -0.16, 0.08, 0.28, 0.32, 0.58, 0.10, 0.14),
+                _ => (0.06, -0.08, 0.05, 0.06, 0.20, 0.30, 0.54, 0.12, 0.08), // HellBaron
+            };
+
+            // 0: Pelvis — combat crouch, weight shift, breath bob, stride bounce, wind-up crouch.
+            let crouch = base_crouch + if stunned { 0.14 } else { 0.12 * w_ease };
             let bob = 0.025 * breath + 0.06 * s_cos.abs() * speed.min(1.0);
             out[BONE_PELVIS].translation =
                 rest_local[BONE_PELVIS] + Vec3::new(0.03 * sway + 0.04 * s_sin, bob - crouch, -0.08 * release);
             out[BONE_PELVIS].rotation = Quat::from_euler(
                 EulerRot::YXZ,
-                0.06 * sway + 0.12 * s_sin + if a.attack_lunge { 0.25 * release } else { 0.0 },
+                -base_twist * 0.4 + 0.06 * sway + 0.12 * s_sin + if a.attack_lunge { 0.25 * release } else { 0.0 },
                 if stunned { -0.18 } else { 0.06 * w_ease - 0.14 * release },
                 0.03 * sway + 0.05 * s_sin,
             );
@@ -585,9 +595,9 @@ pub fn compute_joint_transforms_into(
             let spine_pitch = if stunned {
                 -0.28 + 0.04 * breath
             } else {
-                0.045 * breath + 0.22 * w_ease - 0.26 * release - 0.08 * speed
+                base_hunch + 0.045 * breath + 0.26 * w_ease - 0.26 * release - 0.08 * speed
             };
-            let spine_yaw = 0.08 * sway - 0.14 * s_sin + if a.attack_lunge { -0.45 * release } else { 0.0 };
+            let spine_yaw = base_twist + 0.08 * sway - 0.14 * s_sin + if a.attack_lunge { -0.45 * release } else { 0.0 };
             out[BONE_SPINE].rotation = Quat::from_euler(EulerRot::YXZ, spine_yaw, spine_pitch, -0.04 * sway);
 
             // 12 & 13: ChestL / ChestR (leaf bones) — pectoral & torso muscle breathing heave!
@@ -598,16 +608,16 @@ pub fn compute_joint_transforms_into(
                 out[bone].scale = Vec3::new(1.0 + pec_swell, 1.0 + pec_swell * 0.65, 1.0 + pec_swell * 1.25);
             }
 
-            // 2: Head — menacing scan during idle, tilts back roaring during wind-up, droops when stunned.
+            // 2: Head — counter-pitches out of hunch so eyes lock onto player; tilts back roaring on wind-up.
             let head_yaw = if stunned {
                 (t * 9.0).sin() * 0.14
             } else {
-                0.16 * (t * 0.9 + phase).sin() * (1.0 - w_ease * 0.7)
+                -base_twist * 0.6 + 0.16 * (t * 0.9 + phase).sin() * (1.0 - w_ease * 0.7)
             };
             let head_pitch = if stunned {
                 -0.36
             } else {
-                -0.03 + 0.05 * breath + 0.20 * w_ease - 0.14 * release
+                base_head + 0.05 * breath + 0.20 * w_ease - 0.14 * release
             };
             out[BONE_HEAD].rotation = Quat::from_euler(EulerRot::YXZ, head_yaw, head_pitch, 0.05 * sway);
 
@@ -622,35 +632,39 @@ pub fn compute_joint_transforms_into(
             out[BONE_JAW].rotation = Quat::from_rotation_x(-jaw_open);
             out[BONE_JAW].translation = rest_local[BONE_JAW] + Vec3::new(0.0, -0.036 * jaw_open, -0.014 * jaw_open);
 
-            // 4..7: Arms & Forearms — heavy idle menace, stride swing, double overhead roar + forward slam!
+            // 4..7: Arms & Forearms — tucked in cleanly out of A-pose into combat guard, spreading wide on roar!
+            // Right-hand rule about +Z: -side * tuck pulls hanging arms INWARD toward the torso; +side spreads OUTWARD.
             for (arm_b, fore_b, side) in [(BONE_ARM_L, BONE_FOREARM_L, -1.0f32), (BONE_ARM_R, BONE_FOREARM_R, 1.0f32)] {
                 let phase_arm = if side > 0.0 { -s_sin } else { s_sin };
-                let idle_heave = 0.08 * breath + 0.05 * sway * side;
+                let idle_heave = 0.07 * breath + 0.05 * sway * side;
+                let asym_fwd = if side > 0.0 { 0.10 } else { -0.06 } * (1.0 - w_ease);
                 let (arm_pitch, arm_roll, fore_pitch) = if stunned {
-                    (0.12, side * 0.18, 0.25)
+                    (0.14, -side * 0.14, 0.30)
                 } else if a.attack_lunge && side > 0.0 {
-                    let p = 0.15 + 1.15 * w_ease + 0.75 * release + 0.45 * phase_arm;
-                    let r = side * (0.12 + 0.32 * w_ease - 0.22 * release);
-                    let fp = 0.24 + 0.45 * w_ease + 0.18 * release;
+                    let p = arm_fwd + 1.05 * w_ease + 0.75 * release + 0.45 * phase_arm;
+                    let r = side * (-arm_tuck + 0.36 * w_ease - 0.18 * release);
+                    let fp = elbow_bend + 0.35 * w_ease + 0.18 * release;
                     (p, r, fp)
                 } else {
-                    let p = 0.14 + idle_heave + 0.48 * phase_arm + 0.95 * w_ease + 0.80 * release;
-                    let r = side * (0.08 + 0.05 * breath01 + 0.34 * w_ease - 0.12 * release);
-                    let fp = 0.24 + 0.14 * breath01 + 0.25 * phase_arm.max(0.0) + 0.46 * w_ease + 0.15 * release;
+                    let p = arm_fwd + asym_fwd + idle_heave + 0.48 * phase_arm + 0.90 * w_ease + 0.75 * release;
+                    let r = side * (-arm_tuck + 0.04 * breath01 + 0.38 * w_ease - 0.10 * release);
+                    let fp = elbow_bend + 0.12 * breath01 + 0.25 * phase_arm.max(0.0) + 0.36 * w_ease + 0.14 * release;
                     (p, r, fp)
                 };
-                out[arm_b].rotation = Quat::from_euler(EulerRot::YXZ, side * 0.08 * w_ease, arm_pitch, arm_roll);
-                // Keep rigid pauldrons & gauntlets shear-free (no non-uniform parent scale).
+                // Slight inward shoulder yaw pulls forearms naturally toward the combat centerline.
+                let arm_yaw = -side * (0.14 * (1.0 - w_ease)) + side * 0.08 * w_ease;
+                out[arm_b].rotation = Quat::from_euler(EulerRot::YXZ, arm_yaw, arm_pitch, arm_roll);
                 out[fore_b].rotation = Quat::from_rotation_x(fore_pitch);
             }
 
-            // 8..11: Thighs & Shins — digitigrade stride + wind-up crouch.
+            // 8..11: Thighs & Shins — staggered combat stance + digitigrade stride + wind-up crouch.
             for (thigh_b, shin_b, side) in [(BONE_THIGH_L, BONE_SHIN_L, -1.0f32), (BONE_THIGH_R, BONE_SHIN_R, 1.0f32)] {
                 let leg_s = if side > 0.0 { s_sin } else { -s_sin };
                 let knee_lift = leg_s.max(0.0);
-                let crouch_thigh = 0.20 * w_ease + if stunned { 0.18 } else { 0.0 };
-                let crouch_shin = -0.34 * w_ease - if stunned { 0.30 } else { 0.0 };
-                let thigh_pitch = 0.44 * leg_s + crouch_thigh - 0.04 * breath;
+                let idle_split = side * stance_split * (1.0 - speed.min(1.0));
+                let crouch_thigh = knee_bend + 0.18 * w_ease + if stunned { 0.18 } else { 0.0 };
+                let crouch_shin = -knee_bend * 1.55 - 0.30 * w_ease - if stunned { 0.30 } else { 0.0 };
+                let thigh_pitch = idle_split + 0.44 * leg_s + crouch_thigh - 0.04 * breath;
                 let shin_pitch = -0.48 * knee_lift + crouch_shin + 0.06 * breath;
                 out[thigh_b].rotation = Quat::from_euler(EulerRot::YXZ, 0.0, thigh_pitch, side * (0.03 * w_ease));
                 out[shin_b].rotation = Quat::from_rotation_x(shin_pitch);
