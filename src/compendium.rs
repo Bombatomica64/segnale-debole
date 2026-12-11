@@ -1438,8 +1438,9 @@ fn animate_exhibits(
             }
         }
         if let Some(skel) = skeleton {
-            let poses = crate::enemy_meshes::compute_joint_transforms(anim.kind, &input, &skel.rest_local);
-            for (&je, jtf) in skel.joints.iter().zip(poses) {
+            let mut poses = [Transform::IDENTITY; crate::enemy_meshes::MAX_SKIN_BONES];
+            let n = crate::enemy_meshes::compute_joint_transforms_into(anim.kind, skel.rig_type, &input, &skel.rest_local, &mut poses);
+            for (&je, &jtf) in skel.joints.iter().zip(&poses[..n]) {
                 if let Ok(mut tf) = joints.get_mut(je) {
                     *tf = jtf;
                 }

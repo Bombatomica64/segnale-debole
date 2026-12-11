@@ -48,6 +48,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_pbr",
     "bevy_ui",
     "bevy_ui_render",
+    "png",
     "tonemapping_luts",
     "zstd_rust",
 ] }
@@ -63,10 +64,9 @@ bevy = { version = "0.20.1", default-features = false, features = ["multi_thread
 # OpenSSL, so `aarch64-linux-android` cross-builds with just the NDK.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
-# Desktop-only Bevy features: OS cursors and PNG screenshot encoding (for
-# dev/bot tours; never needed on wasm32 or Android).
+# Desktop-only Bevy features: OS cursors (never needed on wasm32 or Android).
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["custom_cursor", "png"] }
+bevy = { version = "0.20.1", default-features = false, features = ["custom_cursor"] }
 
 # Android (`cargo ndk -t arm64-v8a build`, see `android/`): GameActivity
 # backend + audio. cpal 0.17 drives AAudio through the NDK (no Oboe, so no

@@ -7,65 +7,35 @@
 #   "scipy>=1.12",
 # ]
 # ///
-"""Auto-rig a packed `.smesh` (`SMH1`) demon mesh into a GPU-skinned `.smesh` (`SMH2`).
+"""Auto-rig a packed `.smesh` (`SMH1`) enemy mesh into a GPU-skinned `.smesh` (`SMH2`).
 
-Computes a 14-bone demon skeleton (Pelvis, Spine, Head, Jaw, ArmL/ForearmL,
-ArmR/ForearmR, ThighL/ShinL, ThighR/ShinR, ChestL, ChestR) with smooth
-geodesic + Laplacian-diffused skinning weights (top-4 influences per vertex)
-so limbs, chest/pec muscles, neck/head, and the lower jaw / mouth deform
-organically with zero seam cracks in Bevy's `SkinnedMesh`.
+Loads a per-enemy JSON rig preset (e.g. `art-src/enemies/hell_baron/rig_preset.json`),
+computes mesh-topology geodesic skinning weights with edge-length-weighted Laplacian
+smoothing, optional rigid armor cap snapping (e.g. pauldrons), and surgical jaw/mask
+regions, validates every bone & mesh component loudly, and writes `SMH2` with the
+`rig_type` ID encoded in header `flags` bits 8..15.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import struct
 
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy.sparse import csr_matrix, diags
-from scipy.sparse.csgraph import dijkstra
+from scipy.sparse.csgraph import connected_components, dijkstra
 
 MAGIC_V1 = b"SMH1"
 MAGIC_V2 = b"SMH2"
 
-# Standard 14-bone bipedal demon rig (matches `src/enemy_meshes.rs::BONE_*`).
-# Coordinates are normalized relative to total model height H (for Hell Baron H=3.45m,
-# half-width W=1.116m; feet at y=0, facing -Z, +X = character right).
-BONE_NAMES = [
-    "Pelvis",    # 0
-    "Spine",     # 1
-    "Head",      # 2
-    "Jaw",       # 3
-    "ArmL",      # 4
-    "ForearmL",  # 5
-    "ArmR",      # 6
-    "ForearmR",  # 7
-    "ThighL",    # 8
-    "ShinL",     # 9
-    "ThighR",    # 10
-    "ShinR",     # 11
-    "ChestL",    # 12
-    "ChestR",    # 13
-]
-
-BONE_PARENTS = [
-    -1,  # 0 Pelvis
-    0,   # 1 Spine
-    1,   # 2 Head
-    2,   # 3 Jaw
-    1,   # 4 ArmL
-    4,   # 5 ForearmL
-    1,   # 6 ArmR
-    6,   # 7 ForearmR
-    0,   # 8 ThighL
-    8,   # 9 ShinL
-    0,   # 10 ThighR
-    10,  # 11 ShinR
-    1,   # 12 ChestL
-    1,   # 13 ChestR
-]
+RIG_TYPE_IDS = {
+    "humanoid14": 0,
+    "floating_orb": 1,
+    "rigid_sculpt": 2,
+}
 
 
 def read_smesh_v1_or_v2(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
@@ -98,31 +68,6 @@ def read_smesh_v1_or_v2(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     raise ValueError(f"Unsupported smesh magic: {magic!r}")
 
 
-def hell_baron_bind_positions(pos: np.ndarray) -> np.ndarray:
-    """Compute exact bind-pose joint coordinates for the Hell Baron (scaled to mesh height)."""
-    h = float(pos[:, 1].max() - pos[:, 1].min())
-    s = h / 3.45  # ruler-verified proportions at H = 3.45 m
-    return np.array(
-        [
-            [0.00, 1.66, 0.02],   # 0  Pelvis
-            [0.00, 2.08, 0.04],   # 1  Spine
-            [0.00, 2.66, -0.06],  # 2  Head (neck pivot)
-            [0.00, 2.79, -0.14],  # 3  Jaw (mouth hinge)
-            [-0.52, 2.46, 0.05],  # 4  ArmL (shoulder)
-            [-0.78, 2.02, 0.08],  # 5  ForearmL (elbow)
-            [0.52, 2.46, 0.05],   # 6  ArmR (shoulder)
-            [0.78, 2.02, 0.08],   # 7  ForearmR (elbow)
-            [-0.32, 1.44, -0.04], # 8  ThighL (hip)
-            [-0.34, 0.90, -0.10], # 9  ShinL (knee)
-            [0.32, 1.44, -0.04],  # 10 ThighR (hip)
-            [0.34, 0.90, -0.10],  # 11 ShinR (knee)
-            [-0.22, 2.34, -0.18], # 12 ChestL (left pec/cuirass muscle flex)
-            [0.22, 2.34, -0.18],  # 13 ChestR (right pec/cuirass muscle flex)
-        ],
-        dtype=np.float32,
-    ) * s
-
-
 def _weld_vertices(pos: np.ndarray, tol: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
     """Weld UV-seam duplicate vertices so geodesic diffusion crosses UV seams cleanly."""
     quant = np.round(pos / tol).astype(np.int64)
@@ -130,20 +75,31 @@ def _weld_vertices(pos: np.ndarray, tol: float = 1e-4) -> tuple[np.ndarray, np.n
     return pos[unique_idx], inv
 
 
-def _build_mesh_graph(u_pos: np.ndarray, u_faces: np.ndarray) -> csr_matrix:
-    """Weighted undirected adjacency matrix on welded vertices (edge weight = length)."""
+def _build_mesh_graph(u_pos: np.ndarray, u_faces: np.ndarray) -> tuple[csr_matrix, csr_matrix, float]:
+    """Return (geodesic length graph, inverse-length weighted Laplacian step, median edge length)."""
     n = len(u_pos)
     e0 = u_faces[:, [0, 1]]
     e1 = u_faces[:, [1, 2]]
     e2 = u_faces[:, [2, 0]]
     edges = np.vstack([e0, e1, e2])
     edges = np.vstack([edges, edges[:, ::-1]])
+    # Deduplicate directed edges so csr_matrix doesn't sum parallel lengths!
+    edge_keys = edges[:, 0].astype(np.int64) * n + edges[:, 1].astype(np.int64)
+    _, uniq_e = np.unique(edge_keys, return_index=True)
+    edges = edges[uniq_e]
+
     lens = np.linalg.norm(u_pos[edges[:, 0]] - u_pos[edges[:, 1]], axis=1).astype(np.float32)
     lens = np.maximum(lens, 1e-5)
-    mat = csr_matrix((lens, (edges[:, 0], edges[:, 1])), shape=(n, n))
-    # Keep shortest edge if duplicated.
-    mat.eliminate_zeros()
-    return mat
+    median_edge = float(np.median(lens))
+
+    geo_graph = csr_matrix((lens, (edges[:, 0], edges[:, 1])), shape=(n, n))
+    # Inverse-edge-length weights make Laplacian diffusion invariant to vertex density!
+    inv_len = 1.0 / np.maximum(lens, 0.25 * median_edge)
+    w_adj = csr_matrix((inv_len, (edges[:, 0], edges[:, 1])), shape=(n, n))
+    row_sum = np.asarray(w_adj.sum(axis=1)).reshape(-1)
+    inv_row = np.where(row_sum > 0, 1.0 / np.maximum(row_sum, 1e-8), 0.0)
+    lap_step = diags(inv_row) @ w_adj
+    return geo_graph, lap_step, median_edge
 
 
 def _point_to_segment_dist(pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -156,156 +112,172 @@ def _point_to_segment_dist(pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.
     return np.linalg.norm(pts - proj, axis=1)
 
 
+def _smoothstep(edge0: float, edge1: float, val: np.ndarray) -> np.ndarray:
+    t = np.clip((val - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _box_mask(u_pos: np.ndarray, box: dict, s: float) -> np.ndarray:
+    m = np.ones(len(u_pos), dtype=bool)
+    for axis, key in enumerate(("x", "y", "z")):
+        if key in box:
+            lo, hi = box[key]
+            m &= (u_pos[:, axis] >= lo * s) & (u_pos[:, axis] <= hi * s)
+    return m
+
+
 def compute_skin_weights(
     pos: np.ndarray,
     idx: np.ndarray,
-    bind_pos: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Compute smooth, crack-free top-4 bone indices & weights via mesh geodesic + Laplacian smoothing."""
+    preset: dict,
+    allow_disconnected: bool = False,
+) -> tuple[np.ndarray, list[int], np.ndarray, np.ndarray]:
+    """Compute crack-free top-4 bone indices & weights from a JSON rig preset."""
     faces = idx.reshape(-1, 3)
     u_pos, inv = _weld_vertices(pos)
     u_faces = inv[faces]
     n_u = len(u_pos)
-    n_bones = len(bind_pos)
-    s = float(u_pos[:, 1].max() - u_pos[:, 1].min()) / 3.45
 
-    graph = _build_mesh_graph(u_pos, u_faces)
+    h = float(u_pos[:, 1].max() - u_pos[:, 1].min())
+    ref_h = float(preset.get("ref_height", h))
+    s = h / ref_h
 
-    # Unweighted normalized adjacency for Laplacian smoothing across mesh topology.
-    adj_bin = (graph > 0).astype(np.float32)
-    deg = np.asarray(adj_bin.sum(axis=1)).reshape(-1)
-    inv_deg = np.where(deg > 0, 1.0 / np.maximum(deg, 1.0), 0.0)
-    lap_step = diags(inv_deg) @ adj_bin
+    bones = preset["bones"]
+    n_bones = len(bones)
+    parents = [int(b["parent"]) for b in bones]
+    bind_pos = np.array([b["bind_pos"] for b in bones], dtype=np.float32) * s
 
-    # Define bone segments (start -> end) in bind space for anatomical region assignment.
-    segments = [
-        (bind_pos[0], np.array([0.00, 1.90, 0.02]) * s),        # 0  Pelvis
-        (bind_pos[1], np.array([0.00, 2.55, 0.02]) * s),        # 1  Spine
-        (bind_pos[2], np.array([0.00, 3.18, -0.08]) * s),       # 2  Head (skull + horns)
-        (bind_pos[3], np.array([0.00, 2.67, -0.34]) * s),       # 3  Jaw (handled with crisp anatomical region below)
-        (bind_pos[4], bind_pos[5]),                             # 4  ArmL (shoulder -> elbow)
-        (bind_pos[5], np.array([-0.96, 1.32, -0.08]) * s),      # 5  ForearmL (elbow -> hand)
-        (bind_pos[6], bind_pos[7]),                             # 6  ArmR (shoulder -> elbow)
-        (bind_pos[7], np.array([0.96, 1.32, -0.08]) * s),       # 7  ForearmR (elbow -> hand)
-        (bind_pos[8], bind_pos[9]),                             # 8  ThighL (hip -> knee)
-        (bind_pos[9], np.array([-0.40, 0.02, -0.02]) * s),      # 9  ShinL (knee -> hoof)
-        (bind_pos[10], bind_pos[11]),                           # 10 ThighR (hip -> knee)
-        (bind_pos[11], np.array([0.40, 0.02, -0.02]) * s),      # 11 ShinR (knee -> hoof)
-        (bind_pos[12], np.array([-0.30, 2.30, -0.32]) * s),     # 12 ChestL
-        (bind_pos[13], np.array([0.30, 2.30, -0.32]) * s),      # 13 ChestR
-    ]
+    graph, lap_step, median_edge = _build_mesh_graph(u_pos, u_faces)
 
-    # Geodesic distance from each bone's core seed vertices along the mesh topology!
-    # This prevents hands hanging near thighs from EVER catching leg weights.
-    x, y, z = u_pos[:, 0], u_pos[:, 1], u_pos[:, 2]
-    geo_d = np.full((n_u, n_bones), 99.0, dtype=np.float32)
+    # Check mesh connectivity loudly so floating stray shells never fail silently!
+    n_comp, comp_labels = connected_components(graph, directed=False)
+    if n_comp > 1:
+        counts = np.bincount(comp_labels)
+        main_comp = int(np.argmax(counts))
+        stray_verts = int(n_u - counts[main_comp])
+        if stray_verts > 0 and not allow_disconnected:
+            raise RuntimeError(
+                f"Mesh has {n_comp} disconnected components ({stray_verts} stray vertices outside main shell). "
+                "Clean floating geometry first, or pass --allow-disconnected if intentional (e.g. separate rings)."
+            )
 
-    # Helper: pick seed vertices close to a bone segment within a safe anatomical filter.
-    seed_filters = {
-        0: (np.abs(x) < 0.45 * s) & (y >= 1.46 * s) & (y <= 1.92 * s),
-        1: (np.abs(x) < 0.48 * s) & (y >= 1.92 * s) & (y <= 2.62 * s),
-        2: (y >= 2.66 * s) & ((np.abs(x) < 0.56 * s) | (y >= 2.86 * s)),
-        3: None,  # Jaw computed explicitly from head vertices below
-        4: (x < -0.44 * s) & (y >= 2.04 * s) & (y <= 2.80 * s),
-        5: (x < -0.64 * s) & (y < 2.06 * s) & (y >= 1.12 * s),
-        6: (x > 0.44 * s) & (y >= 2.04 * s) & (y <= 2.80 * s),
-        7: (x > 0.64 * s) & (y < 2.06 * s) & (y >= 1.12 * s),
-        8: (x < -0.04 * s) & (x > -0.60 * s) & (y >= 0.92 * s) & (y <= 1.48 * s),
-        9: (x < -0.04 * s) & (x > -0.62 * s) & (y < 0.92 * s),
-        10: (x > 0.04 * s) & (x < 0.60 * s) & (y >= 0.92 * s) & (y <= 1.48 * s),
-        11: (x > 0.04 * s) & (x < 0.62 * s) & (y < 0.92 * s),
-        12: (x < -0.04 * s) & (x > -0.44 * s) & (y >= 2.18 * s) & (y <= 2.52 * s) & (z < -0.12 * s),
-        13: (x > 0.04 * s) & (x < 0.44 * s) & (y >= 2.18 * s) & (y <= 2.52 * s) & (z < -0.12 * s),
-    }
+    x = u_pos[:, 0]
+    geo_d = np.full((n_u, n_bones), np.inf, dtype=np.float32)
+    mask_bones = []
+    body_bones = []
 
-    for b in range(n_bones):
-        filt = seed_filters[b]
-        if filt is None:
+    for b_idx, b in enumerate(bones):
+        if b.get("mask_bone", False):
+            mask_bones.append(b_idx)
             continue
-        a, c = segments[b]
+        body_bones.append(b_idx)
+        a = bind_pos[b_idx]
+        c = np.array(b["seg_end"], dtype=np.float32) * s
         euclid = _point_to_segment_dist(u_pos, a, c)
+        filt = _box_mask(u_pos, b.get("seed_box", {}), s)
         cand = np.where(filt)[0]
         if len(cand) == 0:
-            cand = np.argsort(euclid)[:16]
-        else:
-            # Take vertices inside the anatomical region closest to the bone capsule
-            rad = 0.24 * s if b in (4, 5, 6, 7, 8, 9, 10, 11) else 0.28 * s
-            near = cand[euclid[cand] < rad]
-            if len(near) < 8:
-                near = cand[np.argsort(euclid[cand])[: min(24, len(cand))]]
-            cand = near
-        d_geo = dijkstra(graph, directed=False, indices=cand, min_only=True)
-        # Replace unreachable (disconnected island) with Euclidean fallback
-        inf_m = ~np.isfinite(d_geo)
-        if np.any(inf_m):
-            d_geo = np.where(inf_m, euclid + 2.0 * s, d_geo)
-        geo_d[:, b] = d_geo.astype(np.float32)
+            raise RuntimeError(
+                f"Bone {b_idx} ({b['name']!r}) matched 0 seed vertices inside seed_box={b.get('seed_box')}! "
+                "Adjust the preset bounds for this enemy's proportions."
+            )
+        rad = float(b.get("seed_radius", 0.26)) * s
+        near = cand[euclid[cand] < rad]
+        if len(near) < 8:
+            near = cand[np.argsort(euclid[cand])[: min(24, len(cand))]]
+        d_geo = dijkstra(graph, directed=False, indices=near, min_only=True)
+        if allow_disconnected:
+            inf_m = ~np.isfinite(d_geo)
+            if np.any(inf_m):
+                d_geo = np.where(inf_m, euclid + 2.0 * s, d_geo)
+        geo_d[:, b_idx] = d_geo.astype(np.float32)
 
-    # Convert geodesic distances into smooth initial bone affinities (excluding Jaw for now).
-    sigma = 0.16 * s
+    if np.any(~np.isfinite(geo_d[:, body_bones])):
+        bad_v = int(np.sum(np.any(~np.isfinite(geo_d[:, body_bones]), axis=1)))
+        raise RuntimeError(f"{bad_v} vertices are unreachable from skeleton bones on the mesh graph.")
+
+    sigma = float(preset.get("sigma", 0.16)) * s
     weights = np.zeros((n_u, n_bones), dtype=np.float32)
-    body_bones = [b for b in range(n_bones) if b != 3]
     d_sub = geo_d[:, body_bones]
-    # Softmin over geodesic distance with sharp falloff so each limb stays pure.
     d_min = d_sub.min(axis=1, keepdims=True)
     aff = np.exp(-((d_sub - d_min) / sigma) ** 1.35)
-    # Hard side separation for left/right limbs so legs never pull each other across the crotch.
-    for b_idx, b in enumerate(body_bones):
-        if b in (4, 5, 8, 9, 12):  # Left (-X)
-            aff[x > 0.04 * s, b_idx] = 0.0
-        elif b in (6, 7, 10, 11, 13):  # Right (+X)
-            aff[x < -0.04 * s, b_idx] = 0.0
+
+    # Hard left/right side separation so limbs never pull across the center plane.
+    for col_i, b_idx in enumerate(body_bones):
+        side = int(bones[b_idx].get("side", 0))
+        if side < 0:
+            aff[x > 0.04 * s, col_i] = 0.0
+        elif side > 0:
+            aff[x < -0.04 * s, col_i] = 0.0
+
     aff_sum = aff.sum(axis=1, keepdims=True)
-    # Fallback to Pelvis/Spine if zeroed out
-    zero_m = (aff_sum[:, 0] < 1e-8)
+    zero_m = aff_sum[:, 0] < 1e-8
     if np.any(zero_m):
         aff[zero_m, 0] = 1.0
         aff_sum = aff.sum(axis=1, keepdims=True)
     weights[:, body_bones] = aff / aff_sum
 
-    # Laplacian diffusion smoothing (24 passes) -> buttery organic joint bends!
-    for _ in range(24):
+    # Edge-length-invariant Laplacian diffusion: choose iteration count from physical smooth_radius / median_edge!
+    smooth_radius = float(preset.get("smooth_radius", 0.08)) * s
+    n_passes = int(np.clip(round((smooth_radius / max(median_edge, 1e-4)) ** 2 * 3.0), 8, 48))
+    for _ in range(n_passes):
         weights = 0.65 * weights + 0.35 * (lap_step @ weights)
 
-    # Clean, surgical Jaw weight transfer ONLY on the lower jaw / chin of the Head!
-    # Above y = 2.81m (upper lip / nose / eyes): 0% jaw.
-    # Below y = 2.60m (neck collar): 0% jaw.
-    # Inside lower jaw & chin (y in 2.63..2.79, |x| < 0.21, z < -0.15): smooth up to 100% jaw!
-    def _smoothstep(edge0: float, edge1: float, val: np.ndarray) -> np.ndarray:
-        t = np.clip((val - edge0) / (edge1 - edge0), 0.0, 1.0)
-        return t * t * (3.0 - 2.0 * t)
+    # Rigid armor/pauldron cap snapping: keep shoulder plates crisp instead of rubbery!
+    for b_idx, b in enumerate(bones):
+        cap_box = b.get("rigid_cap_box")
+        if not cap_box:
+            continue
+        cap = _box_mask(u_pos, cap_box, s) & (weights[:, b_idx] > 0.35)
+        if np.any(cap):
+            # Sharpen dominant arm ownership smoothly on outer armor plates.
+            boost = np.clip((weights[cap, b_idx] - 0.35) / 0.35, 0.0, 1.0) * 0.72
+            weights[cap] *= (1.0 - boost)[:, None]
+            weights[cap, b_idx] += boost
 
-    jaw_y = _smoothstep(2.60 * s, 2.67 * s, y) * (1.0 - _smoothstep(2.77 * s, 2.83 * s, y))
-    jaw_x = 1.0 - _smoothstep(0.11 * s, 0.22 * s, np.abs(x))
-    jaw_z = 1.0 - _smoothstep(-0.24 * s, -0.11 * s, z)
-    jaw_mask = (jaw_y * jaw_x * jaw_z).astype(np.float32)
-    # Smooth the jaw boundary slightly along mesh edges (3 passes) so cheeks stretch cleanly!
-    for _ in range(3):
-        jaw_mask = 0.6 * jaw_mask + 0.4 * (lap_step @ jaw_mask)
-    # Keep jaw strictly on vertices that belong mostly to Head/Spine (never chest collar).
-    head_gate = np.clip((weights[:, 2] + 0.4 * weights[:, 1]) * 1.4, 0.0, 1.0)
-    jaw_w = np.clip(jaw_mask * head_gate, 0.0, 1.0)
-    # Transfer weight cleanly from Head/other bones into Jaw so row sum stays 1.0.
-    weights *= (1.0 - jaw_w)[:, None]
-    weights[:, 3] = jaw_w
+    # Apply explicit mask bones (e.g. Jaw/mouth region) cleanly on top.
+    for b_idx in mask_bones:
+        b = bones[b_idx]
+        jm = b.get("jaw_mask")
+        if not jm:
+            raise RuntimeError(f"Mask bone {b_idx} ({b['name']!r}) is missing 'jaw_mask' in preset.")
+        y, z = u_pos[:, 1], u_pos[:, 2]
+        jy = _smoothstep(jm["y_lo"][0] * s, jm["y_lo"][1] * s, y) * (
+            1.0 - _smoothstep(jm["y_hi"][0] * s, jm["y_hi"][1] * s, y)
+        )
+        jx = 1.0 - _smoothstep(jm["x_abs"][0] * s, jm["x_abs"][1] * s, np.abs(x))
+        jz = 1.0 - _smoothstep(jm["z_front"][0] * s, jm["z_front"][1] * s, z)
+        jmask = (jy * jx * jz).astype(np.float32)
+        for _ in range(3):
+            jmask = 0.6 * jmask + 0.4 * (lap_step @ jmask)
+        gate_bones = b.get("mask_gate_bones", [b["parent"]])
+        gate_sum = np.zeros(n_u, dtype=np.float32)
+        for gi, gb in enumerate(gate_bones):
+            gate_sum += weights[:, int(gb)] * (1.0 if gi == 0 else 0.4)
+        gate = np.clip(gate_sum * 1.4, 0.0, 1.0)
+        jw = np.clip(jmask * gate, 0.0, 1.0)
+        if int(np.sum(jw > 0.2)) == 0:
+            raise RuntimeError(
+                f"Mask bone {b_idx} ({b['name']!r}) captured 0 vertices (>0.2 weight)! Check jaw_mask bounds."
+            )
+        weights *= (1.0 - jw)[:, None]
+        weights[:, b_idx] = jw
 
     # Keep top-4 bone weights per vertex and renormalize.
-    top4_idx = np.argpartition(weights, -4, axis=1)[:, -4:]
-    top4_w = np.take_along_axis(weights, top4_idx, axis=1)
-    order = np.argsort(-top4_w, axis=1)
-    top4_idx = np.take_along_axis(top4_idx, order, axis=1).astype(np.uint16)
-    top4_w = np.take_along_axis(top4_w, order, axis=1).astype(np.float32)
-    top4_w = np.where(top4_w < 0.01, 0.0, top4_w)
-    w_sum = top4_w.sum(axis=1, keepdims=True)
+    k = min(4, n_bones)
+    top_idx = np.zeros((n_u, 4), dtype=np.uint16)
+    top_w = np.zeros((n_u, 4), dtype=np.float32)
+    order = np.argsort(-weights, axis=1)[:, :k]
+    top_idx[:, :k] = order.astype(np.uint16)
+    top_w[:, :k] = np.take_along_axis(weights, order, axis=1).astype(np.float32)
+    top_w = np.where(top_w < 0.01, 0.0, top_w)
+    w_sum = top_w.sum(axis=1, keepdims=True)
     bad = w_sum[:, 0] < 1e-6
     if np.any(bad):
-        top4_idx[bad, 0] = 0
-        top4_w[bad] = [1.0, 0.0, 0.0, 0.0]
-        w_sum = top4_w.sum(axis=1, keepdims=True)
-    top4_w /= w_sum
+        raise RuntimeError(f"{int(np.sum(bad))} vertices ended up with zero total skin weight.")
+    top_w /= w_sum
 
-    # Un-weld back to full UV-split vertices!
-    return top4_idx[inv], top4_w[inv]
+    return bind_pos, parents, top_idx[inv], top_w[inv]
 
 
 def write_smesh_v2(
@@ -315,6 +287,7 @@ def write_smesh_v2(
     uvs: np.ndarray,
     idx: np.ndarray,
     flags: int,
+    rig_type_id: int,
     bind_pos: np.ndarray,
     parents: list[int],
     joint_idx: np.ndarray,
@@ -323,7 +296,8 @@ def write_smesh_v2(
     nv = len(pos)
     ni = len(idx)
     nj = len(bind_pos)
-    header = struct.pack("<4sIIII", MAGIC_V2, nv, ni, flags, nj)
+    encoded_flags = (flags & 0xFF) | ((rig_type_id & 0xFF) << 8)
+    header = struct.pack("<4sIIII", MAGIC_V2, nv, ni, encoded_flags, nj)
     joints_blob = b"".join(
         struct.pack("<ifff", int(parents[j]), float(bind_pos[j, 0]), float(bind_pos[j, 1]), float(bind_pos[j, 2]))
         for j in range(nj)
@@ -342,36 +316,47 @@ def write_smesh_v2(
     return len(payload)
 
 
-def render_weight_preview(pos: np.ndarray, joint_idx: np.ndarray, joint_w: np.ndarray, bind_pos: np.ndarray, out_path: Path) -> None:
+def render_weight_preview(
+    pos: np.ndarray,
+    joint_idx: np.ndarray,
+    joint_w: np.ndarray,
+    bind_pos: np.ndarray,
+    out_path: Path,
+) -> None:
     """Render front & side diagnostic color maps of dominant bone per vertex + joint dots."""
     palette = np.array(
         [
-            [180, 120, 40],   # 0 Pelvis
-            [200, 60, 60],    # 1 Spine
-            [240, 210, 60],   # 2 Head
-            [255, 40, 220],   # 3 Jaw (bright magenta!)
-            [60, 160, 255],   # 4 ArmL
-            [40, 230, 230],   # 5 ForearmL
-            [80, 220, 90],    # 6 ArmR
-            [180, 255, 80],   # 7 ForearmR
-            [140, 90, 230],   # 8 ThighL
-            [200, 140, 255],  # 9 ShinL
-            [255, 130, 60],   # 10 ThighR
-            [255, 190, 110],  # 11 ShinR
-            [255, 90, 130],   # 12 ChestL
-            [255, 150, 170],  # 13 ChestR
+            [180, 120, 40],
+            [200, 60, 60],
+            [240, 210, 60],
+            [255, 40, 220],
+            [60, 160, 255],
+            [40, 230, 230],
+            [80, 220, 90],
+            [180, 255, 80],
+            [140, 90, 230],
+            [200, 140, 255],
+            [255, 130, 60],
+            [255, 190, 110],
+            [255, 90, 130],
+            [255, 150, 170],
+            [110, 220, 190],
+            [240, 120, 210],
+            [200, 200, 200],
+            [120, 200, 255],
+            [255, 220, 140],
+            [180, 255, 180],
         ],
         dtype=np.float32,
     )
-    cols = np.clip(np.einsum("vk,vkc->vc", joint_w, palette[joint_idx]), 0, 255).astype(np.uint8)
+    cols = np.clip(np.einsum("vk,vkc->vc", joint_w, palette[joint_idx % len(palette)]), 0, 255).astype(np.uint8)
     h_img, w_img = 600, 900
     im = Image.new("RGB", (w_img, h_img), (20, 20, 26))
     d = ImageDraw.Draw(im)
 
     h_mesh = float(pos[:, 1].max() - pos[:, 1].min())
-    scale = 500.0 / h_mesh
+    scale = 500.0 / max(h_mesh, 1e-4)
 
-    # Front view (left half: -X to +X, sorted back-to-front by Z desc so -Z front draws on top)
     order_f = np.argsort(-pos[:, 2])
     for i in order_f:
         px = int(225 - pos[i, 0] * scale)
@@ -380,7 +365,6 @@ def render_weight_preview(pos: np.ndarray, joint_idx: np.ndarray, joint_w: np.nd
             c = tuple(int(v) for v in cols[i])
             d.rectangle([px - 1, py - 1, px + 1, py + 1], fill=c)
 
-    # Side view (right half: -Z front on left, +Z back on right)
     order_s = np.argsort(pos[:, 0])
     for i in order_s:
         px = int(675 + pos[i, 2] * scale)
@@ -389,14 +373,13 @@ def render_weight_preview(pos: np.ndarray, joint_idx: np.ndarray, joint_w: np.nd
             c = tuple(int(v) for v in cols[i])
             d.rectangle([px - 1, py - 1, px + 1, py + 1], fill=c)
 
-    # Draw bone joints as crisp white dots with black outline
-    for j, bp in enumerate(bind_pos):
+    for bp in bind_pos:
         fx, fy = int(225 - bp[0] * scale), int(555 - bp[1] * scale)
         sx, sy = int(675 + bp[2] * scale), int(555 - bp[1] * scale)
         for px, py in ((fx, fy), (sx, sy)):
             d.ellipse([px - 4, py - 4, px + 4, py + 4], fill=(255, 255, 255), outline=(0, 0, 0))
     d.text((16, 12), "FRONT bone weights (magenta = Jaw, pink = ChestL/R)", fill=(230, 230, 230))
-    d.text((466, 12), "SIDE bone weights (-Z nose on left)", fill=(230, 230, 230))
+    d.text((466, 12), "SIDE bone weights (-Z front on left)", fill=(230, 230, 230))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     im.save(out_path)
 
@@ -404,17 +387,33 @@ def render_weight_preview(pos: np.ndarray, joint_idx: np.ndarray, joint_w: np.nd
 def main() -> None:
     ap = argparse.ArgumentParser(description="Auto-rig an SMH1 .smesh into an SMH2 GPU-skinned .smesh.")
     ap.add_argument("--smesh", type=Path, required=True, help="Path to input/output .smesh file.")
+    ap.add_argument("--preset", type=Path, required=True, help="Path to per-enemy rig_preset.json.")
     ap.add_argument("--preview", type=Path, default=None, help="Optional PNG preview of bone weights.")
+    ap.add_argument("--allow-disconnected", action="store_true", help="Allow disconnected mesh shells.")
     args = ap.parse_args()
 
-    pos, nrm, uvs, idx, flags = read_smesh_v1_or_v2(args.smesh)
-    bind_pos = hell_baron_bind_positions(pos)
-    j_idx, j_w = compute_skin_weights(pos, idx, bind_pos)
-    size_bytes = write_smesh_v2(args.smesh, pos, nrm, uvs, idx, flags, bind_pos, BONE_PARENTS, j_idx, j_w)
+    preset = json.loads(args.preset.read_text(encoding="utf-8"))
+    rig_type_name = preset.get("rig_type", "humanoid14")
+    if rig_type_name not in RIG_TYPE_IDS:
+        raise SystemExit(f"Unknown rig_type {rig_type_name!r}; expected one of {sorted(RIG_TYPE_IDS)}")
+    rig_type_id = RIG_TYPE_IDS[rig_type_name]
 
-    jaw_verts = int(np.sum((j_idx == 3) & (j_w > 0.2)))
-    chest_verts = int(np.sum(((j_idx == 12) | (j_idx == 13)) & (j_w > 0.2)))
-    print(f"Rigged {args.smesh} -> SMH2 ({size_bytes} B, {len(bind_pos)} joints, jaw_verts={jaw_verts}, chest_verts={chest_verts})")
+    pos, nrm, uvs, idx, flags = read_smesh_v1_or_v2(args.smesh)
+    bind_pos, parents, j_idx, j_w = compute_skin_weights(
+        pos, idx, preset, allow_disconnected=args.allow_disconnected
+    )
+    size_bytes = write_smesh_v2(
+        args.smesh, pos, nrm, uvs, idx, flags, rig_type_id, bind_pos, parents, j_idx, j_w
+    )
+
+    counts = {
+        b["name"]: int(np.sum((j_idx == i) & (j_w > 0.2)))
+        for i, b in enumerate(preset["bones"])
+    }
+    print(
+        f"Rigged {args.smesh} -> SMH2 (rig_type={rig_type_name}, {size_bytes} B, {len(bind_pos)} joints) "
+        + ", ".join(f"{k}={v}" for k, v in counts.items())
+    )
     if args.preview:
         render_weight_preview(pos, j_idx, j_w, bind_pos, args.preview)
         print(f"Saved weight preview: {args.preview}")

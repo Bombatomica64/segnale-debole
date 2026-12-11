@@ -70,8 +70,17 @@ def align_mesh_to_segnale(
     target_height: float,
     yaw_deg: float = 0.0,
 ) -> trimesh.Trimesh:
-    """Rotate, center X/Z, place feet at y = 0, and scale height to `target_height`."""
+    """Rotate, prune stray micro-debris, center X/Z, place feet at y = 0, and scale height."""
     m = mesh.copy()
+    # Drop tiny floating decimation debris (< 1% of faces) while keeping intentional large parts.
+    comps = m.split(only_watertight=False)
+    if len(comps) > 1:
+        total_f = max(len(m.faces), 1)
+        kept = [c for c in comps if len(c.faces) >= max(16, int(0.01 * total_f))]
+        if kept and len(kept) < len(comps):
+            dropped = len(comps) - len(kept)
+            print(f"Pruned {dropped} stray micro-component(s) from mesh")
+            m = trimesh.util.concatenate(kept) if len(kept) > 1 else kept[0]
     if abs(yaw_deg) > 1e-4:
         rot = trimesh.transformations.rotation_matrix(np.radians(yaw_deg), [0.0, 1.0, 0.0])
         m.apply_transform(rot)
@@ -371,7 +380,7 @@ def bake_multiview_uv_texture(
     atlas.add_mesh(v_raw, f_raw, n_raw)
     pack = xatlas.PackOptions()
     pack.resolution = tex_size
-    pack.padding = 2 if tex_size >= 512 else 1
+    pack.padding = 4 if tex_size >= 512 else 2
     pack.bilinear = True
     pack.rotate_charts = True
     atlas.generate(pack_options=pack)
@@ -576,6 +585,7 @@ def main() -> None:
     ap.add_argument("--palette-strength", type=float, default=0.2, help="Gentle OKLab palette harmonization (0..1).")
     ap.add_argument("--emissive-rgb", default="250,118,14", help="Target RGB for emissive extraction, or 'none'.")
     ap.add_argument("--nearest", action="store_true", help="Use nearest-neighbor texel filtering.")
+    ap.add_argument("--write-rgba", action="store_true", help="Also emit legacy raw .rgba files alongside PNGs.")
     ap.add_argument("--out-dir", type=Path, default=Path("assets/enemies"), help="Output directory.")
     args = ap.parse_args()
 
@@ -602,13 +612,15 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     smesh_path = args.out_dir / f"{args.slug}.smesh"
     albedo_png = args.out_dir / f"{args.slug}_albedo.png"
-    albedo_rgba = args.out_dir / f"{args.slug}_albedo.rgba"
 
     smesh_bytes = write_smesh(mesh, smesh_path, linear_filter=not args.nearest)
-    albedo_img.save(albedo_png)
-    rgba_bytes = write_engine_rgba(albedo_img, albedo_rgba)
+    albedo_img.save(albedo_png, optimize=True)
     print(f"Wrote {smesh_path} ({smesh_bytes} B, verts={len(mesh.vertices)}, tris={len(mesh.faces)})")
-    print(f"Wrote {albedo_rgba} ({rgba_bytes} B) + {albedo_png}")
+    print(f"Wrote {albedo_png} ({albedo_png.stat().st_size} B)")
+    if args.write_rgba:
+        albedo_rgba = args.out_dir / f"{args.slug}_albedo.rgba"
+        rgba_bytes = write_engine_rgba(albedo_img, albedo_rgba)
+        print(f"Wrote {albedo_rgba} ({rgba_bytes} B)")
 
     if args.emissive_rgb.lower() != "none":
         rgb = tuple(int(x) for x in args.emissive_rgb.split(","))
@@ -616,10 +628,14 @@ def main() -> None:
         em_lit = float(np.mean(np.any(np.asarray(em) > 0, axis=-1)))
         if em_lit > 0.0005:
             em_png = args.out_dir / f"{args.slug}_emissive.png"
-            em_rgba = args.out_dir / f"{args.slug}_emissive.rgba"
-            em.save(em_png)
-            write_engine_rgba(em, em_rgba)
-            print(f"Wrote {em_rgba} (lit={em_lit:.2%})")
+            # Cap emissive at 256px (crisp under bloom, tiny compressed PNG).
+            if em.width > 256:
+                em = em.resize((256, 256), Image.Resampling.LANCZOS)
+            em.save(em_png, optimize=True)
+            print(f"Wrote {em_png} ({em_png.stat().st_size} B, lit={em_lit:.2%})")
+            if args.write_rgba:
+                em_rgba = args.out_dir / f"{args.slug}_emissive.rgba"
+                write_engine_rgba(em, em_rgba)
 
 
 if __name__ == "__main__":

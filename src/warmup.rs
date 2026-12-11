@@ -139,6 +139,9 @@ pub struct WarmCombo {
     pub mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
     pub layer: WarmLayer,
+    /// When `Some`, the warmup gallery spawns a real [`SkinnedMesh`] hierarchy
+    /// so `SKINNED` vertex/prepass shaders compile ahead of time.
+    pub skeleton: Option<crate::enemy_meshes::SkeletonDef>,
 }
 
 /// The mesh half of a pipeline key: vertex buffer layout + topology / strip
@@ -234,13 +237,13 @@ pub struct WarmCatalog<'a> {
 fn cross(out: &mut Vec<WarmCombo>, layer: WarmLayer, meshes: &[Handle<Mesh>], materials: &[Handle<StandardMaterial>]) {
     for mesh in meshes {
         for material in materials {
-            out.push(WarmCombo { mesh: mesh.clone(), material: material.clone(), layer });
+            out.push(WarmCombo { mesh: mesh.clone(), material: material.clone(), layer, skeleton: None });
         }
     }
 }
 
 fn pairs<'a>(out: &mut Vec<WarmCombo>, layer: WarmLayer, parts: impl IntoIterator<Item = (&'a Handle<Mesh>, &'a Handle<StandardMaterial>)>) {
-    out.extend(parts.into_iter().map(|(m, mat)| WarmCombo { mesh: m.clone(), material: mat.clone(), layer }));
+    out.extend(parts.into_iter().map(|(m, mat)| WarmCombo { mesh: m.clone(), material: mat.clone(), layer, skeleton: None }));
 }
 
 /// Every material of every fade palette built so far (all steps).
@@ -330,17 +333,25 @@ fn enemy_combos(out: &mut Vec<WarmCombo>, ea: &EnemyAssets) {
     // the Floor 5 boss) with every state / hit-flash look on its baked parts.
     for kind in EnemyKind::ALL {
         let i = kind.index();
-        let (mut meshes, mut mats) = part_handles(ea.models[i].iter().chain(ea.rigs[i].iter().flat_map(|r| r.parts.iter())));
-        if ea.skeletons[i].is_some() {
-            // GPU-skinned meshes require a SkinnedMesh component; warm up the
-            // material states on a non-skinned proxy mesh instead.
-            meshes = vec![ea.cube.clone()];
-        }
+        let (meshes, mut mats) = part_handles(ea.models[i].iter().chain(ea.rigs[i].iter().flat_map(|r| r.parts.iter())));
         let look = ea.look(kind);
         mats.extend(look.body.iter().cloned());
         mats.extend(look.flash.iter().flatten().cloned());
         mats.extend([look.eye.clone(), look.eye_enraged.clone()]);
-        cross(out, WarmLayer::World, &meshes, &mats);
+        if let Some(skel) = &ea.skeletons[i] {
+            for mesh in &meshes {
+                for material in &mats {
+                    out.push(WarmCombo {
+                        mesh: mesh.clone(),
+                        material: material.clone(),
+                        layer: WarmLayer::World,
+                        skeleton: Some(skel.clone()),
+                    });
+                }
+            }
+        } else {
+            cross(out, WarmLayer::World, &meshes, &mats);
+        }
     }
     pairs(out, WarmLayer::World, ea.pylon_model.iter().chain(&ea.pylon_ring.parts).map(|p| (&p.mesh, &p.material)));
     // Ping Scan x-ray diamonds over marked demons.
@@ -436,17 +447,23 @@ pub fn gallery_transform() -> Transform {
 pub fn spawn_gallery(commands: &mut Commands, camera: Entity, combos: &[WarmCombo]) -> Entity {
     let root = commands.spawn((WarmupGallery, LevelEntity, ChildOf(camera), gallery_transform(), Visibility::Inherited)).id();
     for c in combos {
-        let mut e = commands.spawn((
-            WarmupPiece,
-            ChildOf(root),
-            Mesh3d(c.mesh.clone()),
-            MeshMaterial3d(c.material.clone()),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            NoFrustumCulling,
-        ));
-        if c.layer == WarmLayer::Overlay {
-            e.insert(overlay_layer());
+        let piece = {
+            let mut e = commands.spawn((
+                WarmupPiece,
+                ChildOf(root),
+                Mesh3d(c.mesh.clone()),
+                MeshMaterial3d(c.material.clone()),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NoFrustumCulling,
+            ));
+            if c.layer == WarmLayer::Overlay {
+                e.insert(overlay_layer());
+            }
+            e.id()
+        };
+        if let Some(skel) = &c.skeleton {
+            crate::enemy_meshes::spawn_skeleton(commands, root, piece, skel);
         }
     }
     root
@@ -546,7 +563,10 @@ fn start_warmup(
     app_state: Res<State<AppState>>,
     grid: Option<Res<LevelGrid>>,
     cameras: Query<Entity, With<PlayerCamera>>,
-    scene: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, Option<&RenderLayers>), Without<WarmupPiece>>,
+    scene: Query<
+        (&Mesh3d, &MeshMaterial3d<StandardMaterial>, Option<&RenderLayers>),
+        (Without<WarmupPiece>, Without<bevy::mesh::skinning::SkinnedMesh>),
+    >,
     catalog: WarmCatalogParam,
     (meshes, materials): (Res<Assets<Mesh>>, Res<Assets<StandardMaterial>>),
     (probe, time): (Res<PipelineProbe>, Res<Time<Real>>),
@@ -576,7 +596,7 @@ fn start_warmup(
                 let mut combos = catalog.catalog().combos();
                 for (mesh, material, layers) in &scene {
                     for layer in WarmLayer::for_render_layers(layers) {
-                        combos.push(WarmCombo { mesh: mesh.0.clone(), material: material.0.clone(), layer });
+                        combos.push(WarmCombo { mesh: mesh.0.clone(), material: material.0.clone(), layer, skeleton: None });
                     }
                 }
                 let mut gallery = dedup_combos(&combos, &meshes, &materials);
@@ -991,8 +1011,8 @@ mod tests {
         let mut materials = Assets::<StandardMaterial>::default();
         let mesh = meshes.add(Cuboid::default());
         let combos = [
-            WarmCombo { mesh: mesh.clone(), material: materials.add(StandardMaterial::default()), layer: WarmLayer::World },
-            WarmCombo { mesh, material: materials.add(crate::fx::additive_glow(Color::WHITE, 0.5)), layer: WarmLayer::Overlay },
+            WarmCombo { mesh: mesh.clone(), material: materials.add(StandardMaterial::default()), layer: WarmLayer::World, skeleton: None },
+            WarmCombo { mesh, material: materials.add(crate::fx::additive_glow(Color::WHITE, 0.5)), layer: WarmLayer::Overlay, skeleton: None },
         ];
         let root = spawn_gallery(&mut world.commands(), camera, &combos);
         world.flush();

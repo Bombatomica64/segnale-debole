@@ -1391,6 +1391,7 @@ fn create_enemy_assets(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut inv_binds: Option<ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>>,
+    profile: Option<Res<crate::meta::ProfileStore>>,
 ) {
     let hide = images.add(crate::assets_gen::demon_hide_texture().into_image());
     let gunmetal = images.add(crate::assets_gen::gunmetal_plate_texture().into_image());
@@ -1455,8 +1456,16 @@ fn create_enemy_assets(
             eye(Color::srgb(1.0, 0.6, 0.08), LinearRgba::rgb(6.0, 2.6, 0.1)),
         ),
     ];
-    let mut loaded_meshes: [Option<crate::enemy_meshes::LoadedEnemyMesh>; KIND_COUNT] =
-        std::array::from_fn(|idx| crate::enemy_meshes::load_enemy_mesh(EnemyKind::ALL[idx], &mut meshes, &mut images, &mut inv_binds));
+    let tex_quality = crate::meta::live_settings(profile.as_deref()).texture_quality;
+    let mut loaded_meshes: [Option<crate::enemy_meshes::LoadedEnemyMesh>; KIND_COUNT] = std::array::from_fn(|idx| {
+        crate::enemy_meshes::load_enemy_mesh(EnemyKind::ALL[idx], tex_quality, &mut meshes, &mut images, &mut inv_binds)
+    });
+    let tex_bank_entries: Vec<crate::enemy_meshes::SculptedTextureEntry> =
+        loaded_meshes.iter().filter_map(|m| m.as_ref().map(|lm| lm.bank_entry.clone())).collect();
+    commands.insert_resource(crate::enemy_meshes::SculptedTextureBank {
+        applied: tex_quality,
+        entries: tex_bank_entries,
+    });
 
     let looks = std::array::from_fn(|idx| {
         let kind = EnemyKind::ALL[idx];
@@ -1484,13 +1493,28 @@ fn create_enemy_assets(
             body_emissive: base,
             eye_emissive: eye_tpl.emissive,
             body: std::array::from_fn(|state| {
-                if state == 0 && emissive_map.is_some() {
-                    // Attach emissive_texture only on calm base state (state 0);
-                    // enraged/marked/stunned/flash states keep emissive_texture: None
-                    // so full-body feedback tints and hit-flashes are never masked out.
+                if let Some(em_tex) = &emissive_map {
+                    // Keep glowing veins/eyes alive across calm, enraged, marked,
+                    // AND stunned states! Tint base_color for full-body feedback
+                    // and boost vein emissive so enrage/stun read unmistakably.
+                    let mut bc = body.base_color.to_linear();
+                    let mut em = crate::enemy_textures::EMISSIVE_MAP_GAIN;
+                    if state & LOOK_ENRAGED != 0 {
+                        bc = LinearRgba::rgb(bc.red * 1.15, bc.green * 0.55, bc.blue * 1.35);
+                        em = LinearRgba::rgb(em.red * 1.35 + 1.4, em.green * 0.45, em.blue * 1.4 + 2.2);
+                    }
+                    if state & LOOK_MARKED != 0 {
+                        bc = LinearRgba::rgb(bc.red * 0.75, bc.green * 1.15, bc.blue * 1.30);
+                        em = LinearRgba::rgb(em.red, em.green + 0.8, em.blue + 1.4);
+                    }
+                    if state & LOOK_STUNNED != 0 {
+                        bc = LinearRgba::rgb(bc.red * 0.70, bc.green * 1.15, bc.blue * 1.40);
+                        em = LinearRgba::rgb(em.red * 0.6 + 0.8, em.green * 1.2 + 1.6, em.blue * 1.5 + 2.4);
+                    }
                     materials.add(StandardMaterial {
-                        emissive: crate::enemy_textures::EMISSIVE_MAP_GAIN,
-                        emissive_texture: emissive_map.clone(),
+                        base_color: Color::LinearRgba(bc),
+                        emissive: em,
+                        emissive_texture: Some(em_tex.clone()),
                         ..body.clone()
                     })
                 } else {
@@ -3971,18 +3995,31 @@ fn sniper_lasers(
     }
 }
 
-/// Drive GPU-skinned 14-bone enemy skeletons (jaw/mouth, chest muscles, limbs)
-/// from the same [`EnemyAnimInput`] used by articulated rigs.
+/// Drive GPU-skinned enemy skeletons (jaw/mouth, chest muscles, limbs) from
+/// [`EnemyAnimInput`] using a stack pose buffer (zero per-frame heap allocs),
+/// throttling distant (>36 m) enemies to half-rate updates.
+#[allow(clippy::type_complexity)]
 fn animate_skinned_enemies(
     time: Res<Time>,
-    enemies: Query<(&Enemy, &crate::enemy_meshes::EnemySkeleton, Option<&crate::boss::BossState>)>,
+    mut frame: Local<u32>,
+    player: Query<&Transform, (With<Player>, Without<crate::enemy_meshes::SkinnedJoint>)>,
+    enemies: Query<(Entity, &Transform, &Enemy, &crate::enemy_meshes::EnemySkeleton, Option<&crate::boss::BossState>), Without<crate::enemy_meshes::SkinnedJoint>>,
     mut joints: Query<&mut Transform, With<crate::enemy_meshes::SkinnedJoint>>,
 ) {
+    *frame = frame.wrapping_add(1);
     let t = time.elapsed_secs();
-    for (e, skel, boss) in &enemies {
+    let p_pos = player.iter().next().map(|tf| tf.translation);
+    let mut poses = [Transform::IDENTITY; crate::enemy_meshes::MAX_SKIN_BONES];
+    for (ent, etf, e, skel, boss) in &enemies {
+        if let Some(pp) = p_pos
+            && etf.translation.distance_squared(pp) > 36.0 * 36.0
+            && (ent.index().index() ^ *frame) & 1 != 0
+        {
+            continue;
+        }
         let input = EnemyAnimInput::from_enemy(e, boss, t);
-        let poses = crate::enemy_meshes::compute_joint_transforms(e.kind, &input, &skel.rest_local);
-        for (&je, pose) in skel.joints.iter().zip(poses) {
+        let n = crate::enemy_meshes::compute_joint_transforms_into(e.kind, skel.rig_type, &input, &skel.rest_local, &mut poses);
+        for (&je, &pose) in skel.joints.iter().zip(&poses[..n]) {
             if let Ok(mut tf) = joints.get_mut(je) {
                 *tf = pose;
             }
@@ -3995,7 +4032,9 @@ pub struct EnemiesPlugin;
 impl Plugin for EnemiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FlowField>()
+            .init_resource::<crate::enemy_meshes::SculptedTextureBank>()
             .add_systems(Startup, create_enemy_assets)
+            .add_systems(Update, crate::enemy_meshes::sync_sculpted_texture_quality)
             .add_systems(
                 Update,
                 spawn_garrison.run_if(resource_exists_and_changed::<LevelGrid>).run_if(crate::trials::not_time_trial).in_set(GameSet::World),
