@@ -1452,13 +1452,38 @@ fn create_enemy_assets(
             eye(Color::srgb(1.0, 0.6, 0.08), LinearRgba::rgb(6.0, 2.6, 0.1)),
         ),
     ];
-    let looks = templates.map(|(body, eye_tpl)| {
+    let looks = std::array::from_fn(|idx| {
+        let kind = EnemyKind::ALL[idx];
+        let (mut body, eye_tpl) = templates[idx].clone();
+        let tex_override = crate::enemy_textures::load_override(kind, &mut images);
+        let emissive_map = if let Some(ov) = tex_override {
+            // Starglade textures are pre-colored and OKLab-locked: use neutral white
+            // base_color so the procedural greyscale tint does not double-darken them.
+            body.base_color = Color::WHITE;
+            body.base_color_texture = Some(ov.albedo);
+            ov.emissive
+        } else {
+            None
+        };
         let base = body.emissive;
-        let with = |e: LinearRgba| StandardMaterial { emissive: e, ..body.clone() };
+        let with = |e: LinearRgba| StandardMaterial { emissive: e, emissive_texture: None, ..body.clone() };
         EnemyLookMaterials {
             body_emissive: base,
             eye_emissive: eye_tpl.emissive,
-            body: std::array::from_fn(|state| materials.add(with(body_state_emissive(base, state, 1.0)))),
+            body: std::array::from_fn(|state| {
+                if state == 0 && emissive_map.is_some() {
+                    // Attach emissive_texture only on calm base state (state 0);
+                    // enraged/marked/stunned/flash states keep emissive_texture: None
+                    // so full-body feedback tints and hit-flashes are never masked out.
+                    materials.add(StandardMaterial {
+                        emissive: crate::enemy_textures::EMISSIVE_MAP_GAIN,
+                        emissive_texture: emissive_map.clone(),
+                        ..body.clone()
+                    })
+                } else {
+                    materials.add(with(body_state_emissive(base, state, 1.0)))
+                }
+            }),
             flash: std::array::from_fn(|state| {
                 std::array::from_fn(|step| materials.add(with(body_flash_emissive(base, state, 1.0, step))))
             }),
