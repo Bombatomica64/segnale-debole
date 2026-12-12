@@ -4471,3 +4471,32 @@ fn backfeed_spends_one_cell_only_on_a_real_sos_intercept() {
     assert_eq!(player(&mut app).armor, 25.0);
     assert_eq!(count::<EnemyProjectile>(&mut app), 1);
 }
+
+#[test]
+fn carrier_barrage_commits_before_the_player_sidesteps() {
+    let mut app = build_headless_test_app();
+    begin_run(&mut app, 99);
+    godmode(&mut app);
+    let at = open_arena(&mut app);
+    let boss = spawn_demon(&mut app, EnemyKind::CarrierDaemon, at - Vec3::Z * 16.0);
+    app.world_mut().get_mut::<Enemy>(boss).unwrap().alerted = true;
+    app.world_mut().get_mut::<BossState>(boss).unwrap().attack_timer = 0.0;
+    step(&mut app, 1);
+    let st = app.world().get::<BossState>(boss).unwrap();
+    assert!(st.telegraph > 0.0);
+    assert!(st.aim.distance(at + Vec3::Y * 1.1) < 0.05);
+    let origin = app.world().get::<Transform>(boss).unwrap().translation;
+    teleport(&mut app, at + Vec3::X * 9.0, origin);
+    for _ in 0..FPS {
+        step(&mut app, 1);
+        if count::<EnemyProjectile>(&mut app) > 0 {
+            break;
+        }
+        assert_eq!(app.world().get::<Transform>(boss).unwrap().translation, origin);
+    }
+    let mut q = app.world_mut().query::<&EnemyProjectile>();
+    let lanes: Vec<_> = q.iter(app.world()).map(|p| p.vel.normalize()).collect();
+    assert_eq!(lanes.len(), 5);
+    let middle = lanes.iter().copied().sum::<Vec3>().normalize();
+    assert!(middle.x.abs() < 0.02 && middle.z > 0.95, "fan followed the dodge: {middle}");
+}

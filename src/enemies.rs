@@ -2661,6 +2661,7 @@ pub(crate) fn enemy_ai(
     decoys: Query<&GlobalTransform, (With<DecoyHandset>, Without<Enemy>)>,
     (freeze, signal, mods): (Option<Res<crate::dev::DevFreezeAi>>, Res<SignalState>, Res<PlayerModifiers>),
     (mut snapshot, mut fields): (Local<Vec<(Entity, Vec3, f32)>>, Local<Vec<JammerField>>),
+    carriers: Query<&crate::boss::BossState>,
 ) {
     if freeze.is_some() {
         return;
@@ -2739,6 +2740,12 @@ pub(crate) fn enemy_ai(
             continue;
         }
 
+        // Plant the Carrier for the wind-up. Its world-space lanes must
+        // stay where the warning appeared, even if the player dashes.
+        if e.kind == EnemyKind::CarrierDaemon && carriers.get(entity).is_ok_and(|st| st.telegraph > 0.0) {
+            e.velocity = Vec3::ZERO;
+            continue;
+        }
         // Missed Call: a ringing decoy pulls nearby Imps away from the player.
         if let Some(dpos) = decoy_lure(e.kind, pos, decoy) {
             e.alerted = true;

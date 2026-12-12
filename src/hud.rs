@@ -2436,7 +2436,7 @@ pub fn boss_tag_color(hud: &BossHud) -> Color {
 
 /// Top status line while the boss holds the upload (the uplink panel under
 /// it carries [`crate::boss::BOSS_HOLD_TEXT`]).
-pub const BOSS_HOLD_STATUS: &str = "CARRIER DAEMON ALIVE - EXTRACTION LOCKED";
+pub const BOSS_HOLD_STATUS: &str = "SOS HELD  /  99%";
 
 /// Top status line while uploading (boss floors hold at 99%).
 pub fn uplink_status_text(ext: &ExtractionState) -> &'static str {
@@ -4216,8 +4216,13 @@ fn update_hud(
             }
             HudText::UplinkLabel => match *ext {
                 ExtractionState::Uploading { boss_hold: true, .. } => {
-                    b.push_str(crate::boss::BOSS_HOLD_TEXT);
-                    COLOR_SIGNAL_AMBER.with_alpha(if (t * 6.0).sin() > 0.0 { 1.0 } else { 0.55 })
+                    if boss.as_ref().is_some_and(|h| h.phase.shielded()) {
+                        b.push_str("DESTROY THE SHIELD PYLONS");
+                        COLOR_CYAN
+                    } else {
+                        b.push_str("KILL THE CARRIER TO EXTRACT");
+                        COLOR_SIGNAL_AMBER
+                    }
                 }
                 ExtractionState::Uploading { progress, jammed: true, .. } => {
                     let _ = write!(b, "UPLINK JAMMED! KILL THE JAMMER FIEND  {:.0}%", progress * 100.0);

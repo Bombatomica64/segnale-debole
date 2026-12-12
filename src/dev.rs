@@ -289,7 +289,8 @@ fn screenshot_tour(
     (ea, mut apps, mut feed): (Res<EnemyAssets>, ResMut<PhoneApps>, ResMut<HudFeed>),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bosses: Query<(Entity, &mut Enemy, &mut BossState)>,
-    (fx, mut jammers): (Res<crate::fx::FxAssets>, Query<(&mut crate::level::DemonJammer, &Transform), Without<Player>>),
+    fx: Res<crate::fx::FxAssets>,
+    mut jammers: Query<(&mut crate::level::DemonJammer, &Transform), Without<Player>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
@@ -391,7 +392,7 @@ fn screenshot_tour(
             cfg.stage = 5;
         }
         (5, t) if t > 13.0 => {
-            let ring_cell = [IVec2::new(0, 2), IVec2::new(2, 0), IVec2::new(0, -2), IVec2::new(-2, 0)]
+            let ring_cell = [IVec2::new(-1, 1), IVec2::new(2, 0), IVec2::new(0, -2), IVec2::new(-2, 0)]
                 .into_iter()
                 .map(|o| grid.tower + o)
                 .find(|c| !grid.cell(*c).is_wall())
@@ -477,6 +478,14 @@ fn screenshot_tour(
             complete_floor(&mut run, &mut next);
             cfg.stage = 12;
         }
+        (13, t) if t > 3.0 && grid.floor == run.floor => {
+            shot(&mut commands, &format!("sector-{}.png", grid.floor));
+            cfg.stage = 14;
+        }
+        (14, t) if t > 4.0 => {
+            complete_floor(&mut run, &mut next);
+            cfg.stage = 12;
+        }
         // ---- Floor 5 boss arena (entered from `screenshot_store`) ----
         (20, t) if t > 2.5 && grid.floor == FINAL_FLOOR => {
             // Stand on the Signal Ring's west lane looking north across the
@@ -519,7 +528,7 @@ fn screenshot_tour(
                 for (dist, lat) in [(5.0, -4.4), (9.8, 5.2)] {
                     spawn_pylon(&mut commands, &ea, boss_arena_point(&grid, dist, lat), be, grid.floor);
                 }
-                feed.alert("SIGNAL SHIELD UP - DESTROY THE 2 PYLONS!", Color::srgb(0.55, 0.65, 1.0), 6.0);
+                feed.alert("SIGNAL SHIELD UP", Color::srgb(0.55, 0.65, 1.0), 1.4);
             }
             cfg.stage = 22;
         }
@@ -527,9 +536,22 @@ fn screenshot_tour(
             shot(&mut commands, "boss.png");
             cfg.stage = 23;
         }
-        (23, t) if t > 6.5 => {
-            exit.write(AppExit::Success);
+        (23, t) if t > 6.0 => {
+            commands.remove_resource::<DevFreezeAi>();
+            if let Ok((_, mut e, mut st)) = bosses.single_mut() {
+                e.alerted = true;
+                st.attack_timer = 0.0;
+            }
             cfg.stage = 24;
+        }
+        (24, t) if t > 10.0 || bosses.single().is_ok_and(|(_, _, st)| (0.01..0.2).contains(&st.telegraph)) => {
+            shot(&mut commands, "windup.png");
+            cfg.timer = 0.0;
+            cfg.stage = 25;
+        }
+        (25, t) if t > 1.5 => {
+            exit.write(AppExit::Success);
+            cfg.stage = 26;
         }
         _ => {}
     }
@@ -550,7 +572,7 @@ fn screenshot_store(
     time: Res<Time>,
     mut cfg: ResMut<DevConfig>,
     mut t: Local<f32>,
-    mut run: ResMut<RunStats>,
+    run: Res<RunStats>,
     mut next: ResMut<NextState<AppState>>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
@@ -562,8 +584,7 @@ fn screenshot_store(
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
     if *t > 3.0 && cfg.stage < 20 {
-        run.floor = FINAL_FLOOR;
-        cfg.stage = 20;
+        cfg.stage = if run.floor == FINAL_FLOOR { 20 } else { 13 };
         cfg.timer = 0.0;
         next.set(AppState::Playing);
     }

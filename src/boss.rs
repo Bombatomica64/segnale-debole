@@ -169,6 +169,8 @@ pub struct BossState {
     /// Remaining attack telegraph (> 0 while charging `next_attack`).
     pub telegraph: f32,
     pub next_attack: BossAttack,
+    /// World-space lock at the start of the tell. Strafing after this beats the central bolt.
+    pub aim: Vec3,
     pub pylons_alive: usize,
     /// Grace after a shield goes up before it can shatter.
     pub raise_grace: f32,
@@ -187,6 +189,7 @@ impl BossState {
             attack_timer: 2.0,
             telegraph: 0.0,
             next_attack: BossAttack::HellfireBarrage,
+            aim: Vec3::ZERO,
             pylons_alive: 0,
             raise_grace: 0.0,
             last_shield_hits: 0,
@@ -222,6 +225,7 @@ pub fn advance_boss_phase(state: &mut BossState, enemy: &mut Enemy, pylons_alive
         if state.raise_grace <= 0.0 && pylons_alive == 0 {
             state.phase = state.phase.after_pylons_cleared();
             enemy.stun_timer = enemy.stun_timer.max(BOSS_SHIELD_STUN);
+            state.telegraph = 0.0;
             out = BossTransition::Shatter;
         }
     } else {
@@ -452,29 +456,57 @@ fn prewarm_boss_fades(fx: Res<FxAssets>, mut materials: ResMut<Assets<StandardMa
     fx.prewarm_fades(&mut materials, &[SHIELD_GLOW, SHATTER_GLOW]);
 }
 
-/// Fire one boss attack pattern from the Signal Core toward `target`.
-fn fire_boss_attack(commands: &mut Commands, fx: &FxAssets, e: &Enemy, phase: BossPhase, attack: BossAttack, core: Vec3, target: Vec3) {
-    let fwd = (target - core).normalize_or(Vec3::NEG_Z);
-    match attack {
-        BossAttack::HellfireBarrage => {
-            let spread = phase.barrage_spread();
-            for k in 0..5 {
-                let a = -spread + spread * 0.5 * k as f32;
-                let d = Quat::from_rotation_y(a) * fwd;
-                let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Fire);
-                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
+/// Both the warning and release walk exactly the same lanes, including
+/// the second, elevated pattern in Overdrive.
+fn volley(st: &BossState, core: Vec3, mut emit: impl FnMut(BossAttack, Vec3, Vec3)) {
+    use BossAttack::*;
+    for attack in [HellfireBarrage, EmpVolley] {
+        let start = if st.next_attack == attack {
+            core
+        } else if st.phase == BossPhase::Overdrive {
+            core + Vec3::Y * 0.6
+        } else {
+            continue;
+        };
+        let fwd = (st.aim - start).normalize_or(Vec3::NEG_Z);
+        match attack {
+            HellfireBarrage => {
+                let spread = st.phase.barrage_spread();
+                for k in -2..=2 {
+                    emit(attack, start, Quat::from_rotation_y(spread * 0.5 * k as f32) * fwd);
+                }
+            }
+            EmpVolley => {
+                let n = st.phase.emp_bolts();
+                let flat = fwd.with_y(0.0).normalize_or(Vec3::NEG_Z);
+                let pitch = Vec3::Y * fwd.y.clamp(-0.4, 0.2);
+                for k in 0..n {
+                    let yaw = k as f32 * std::f32::consts::TAU / n as f32;
+                    emit(attack, start, (Quat::from_rotation_y(yaw) * flat + pitch).normalize());
+                }
             }
         }
-        BossAttack::EmpVolley => {
-            let n = phase.emp_bolts();
-            let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
-            let tilt = fwd.y.clamp(-0.4, 0.2);
-            for k in 0..n {
-                let d = (Quat::from_rotation_y(k as f32 * std::f32::consts::TAU / n as f32) * flat + Vec3::Y * tilt).normalize();
-                let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * (e.stats.proj_speed + 3.0), e.stats.proj_damage * 0.7, 0.3, BurstColor::Cyan);
-                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
-            }
-        }
+    }
+}
+
+#[derive(Component)]
+struct CarrierTell(Entity);
+
+// Drive the tell from simulation time, even at low frame rates and across pause.
+// The arc grows out of the core and snaps off on release, stun or death.
+fn grow_tells(
+    mut commands: Commands,
+    bosses: Query<(&Enemy, &BossState)>,
+    mut tells: Query<(Entity, &CarrierTell, &mut Transform)>,
+) {
+    for (id, tell, mut tf) in &mut tells {
+        let Some((_, st)) = bosses.get(tell.0).ok().filter(|(e, st)| e.is_alive() && st.telegraph > 0.0) else {
+            commands.entity(id).try_despawn();
+            continue;
+        };
+        let k = 1.0 - st.telegraph / boss_telegraph_secs(st.phase);
+        let width = 0.018 + k * 0.036;
+        tf.scale = Vec3::new(width, 0.75 + k * 3.2, width);
     }
 }
 
@@ -655,6 +687,9 @@ pub fn carrier_daemon_system(
             }
         }
 
+        if e.stun_timer > 0.0 {
+            st.telegraph = 0.0;
+        }
         // Attack patterns (telegraph -> fire), alternating Hellfire / EMP.
         // Frozen by `DevFreezeAi` (showcase shots never fire mid-pose).
         if let Some(pp) = ppos
@@ -668,13 +703,15 @@ pub fn carrier_daemon_system(
                 st.telegraph -= dt;
                 if st.telegraph <= 0.0 {
                     st.telegraph = 0.0;
-                    let attack = st.next_attack;
-                    fire_boss_attack(&mut commands, &fx, &e, st.phase, attack, core, chest);
-                    if st.phase == BossPhase::Overdrive {
-                        // Overdrive crossfire (telegraphed with dual Gold + Cyan bursts).
-                        let other = if attack == BossAttack::EmpVolley { BossAttack::HellfireBarrage } else { BossAttack::EmpVolley };
-                        fire_boss_attack(&mut commands, &fx, &e, st.phase, other, core + Vec3::Y * 0.6, chest);
-                    }
+                    volley(&st, core, |attack, from, dir| {
+                        let stats = &e.stats;
+                        let (speed, damage, radius, color) = match attack {
+                            BossAttack::HellfireBarrage => (stats.proj_speed, stats.proj_damage, stats.proj_radius, BurstColor::Fire),
+                            BossAttack::EmpVolley => (stats.proj_speed + 3.0, stats.proj_damage * 0.7, 0.3, BurstColor::Cyan),
+                        };
+                        let shot = spawn_enemy_projectile(&mut commands, &fx, from + dir * 1.6, dir * speed, damage, radius, color);
+                        commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
+                    });
                     e.trigger_attack_anim(false);
                     sfx.play_at(SfxEvent::EnemyFire, core);
                     st.next_attack = if st.next_attack == BossAttack::HellfireBarrage { BossAttack::EmpVolley } else { BossAttack::HellfireBarrage };
@@ -689,6 +726,15 @@ pub fn carrier_daemon_system(
                     }
                     st.attack_timer = st.phase.attack_cooldown() * rng.random_range(0.9..1.15);
                     st.telegraph = boss_telegraph_secs(st.phase);
+                    st.aim = chest;
+                    sfx.play_at(SfxEvent::SniperLock, core);
+                    volley(&st, core, |attack, from, dir| {
+                        let mat = if attack == BossAttack::HellfireBarrage { &fx.gold } else { &fx.cyan_core };
+                        commands.spawn((
+                            LevelEntity, CarrierTell(be), Mesh3d(fx.beam.clone()), MeshMaterial3d(mat.clone()),
+                            Transform::from_translation(from + dir * 3.1).with_rotation(Quat::from_rotation_arc(Vec3::Y, dir)),
+                        ));
+                    });
                     let tip = core + (chest - core).normalize_or_zero() * 1.4;
                     if st.phase == BossPhase::Overdrive {
                         spawn_burst(&mut commands, &fx, tip, BurstColor::Gold, 10, 3.5, 0.14);
@@ -714,7 +760,7 @@ impl Plugin for BossPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BossHud>().add_systems(Startup, prewarm_boss_fades).add_systems(
             Update,
-            carrier_daemon_system.in_set(GameSet::Combat).after(CombatDamage).run_if(resource_exists::<LevelGrid>),
+            (carrier_daemon_system, grow_tells).chain().in_set(GameSet::Combat).after(CombatDamage).run_if(resource_exists::<LevelGrid>),
         );
     }
 }
