@@ -33,6 +33,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::enemies::{EnemyAnimInput, EnemyKind};
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 use crate::enemy_textures::enemy_slug;
 use crate::meta::{live_settings, ProfileStore, TextureQuality};
 
@@ -719,14 +720,6 @@ fn procedural_forced() -> bool {
     false
 }
 
-/// `(smesh_bytes, albedo_png_or_rgba_bytes, optional_emissive_png_or_rgba_bytes)`.
-type EmbeddedMeshBytes = (&'static [u8], &'static [u8], Option<&'static [u8]>);
-
-/// Compiled-in sculpted meshes (promoted via `include_bytes!` once approved).
-fn embedded_mesh_bytes(_kind: EnemyKind) -> Option<EmbeddedMeshBytes> {
-    None
-}
-
 #[allow(clippy::too_many_arguments)]
 fn build_loaded_enemy_mesh(
     kind: EnemyKind,
@@ -826,11 +819,11 @@ pub fn load_enemy_mesh(
         }
     }
 
-    if let Some((mesh_raw, albedo_raw, emissive_raw)) = embedded_mesh_bytes(kind) {
-        return build_loaded_enemy_mesh(kind, quality, mesh_raw, albedo_raw, emissive_raw, meshes, images, inv_binds);
-    }
-
-    None
+    // Headless simulation has no skinning asset store. Keep the articulated
+    // procedural fallback there instead of spawning an unbound skin.
+    inv_binds.as_ref()?;
+    let (mesh, albedo, glow) = crate::embedded::enemy(kind);
+    build_loaded_enemy_mesh(kind, quality, mesh, albedo, Some(glow), meshes, images, inv_binds)
 }
 
 #[cfg(test)]

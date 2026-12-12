@@ -125,6 +125,7 @@ pub fn load_weapon_assets(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     profile: Option<Res<ProfileStore>>,
+    render: Option<Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>>,
 ) {
     let quality = live_settings(profile.as_deref()).texture_quality;
     let mut bank = SculptedWeaponAssets { applied: quality, ..default() };
@@ -169,6 +170,21 @@ pub fn load_weapon_assets(
         }
     }
 
+    // The headless simulation has no render assets and uses the procedural rig.
+    if render.is_some() {
+        for w in Weapon::ALL {
+            if bank.get(w).is_some() {
+                continue;
+            }
+            let (mesh, albedo, glow) = crate::embedded::viewmodel(w);
+            if let Some((model, entry)) = build_weapon_mesh(
+                w, quality, mesh, albedo, Some(glow), &mut meshes, &mut materials, &mut images,
+            ) {
+                bank.models[w.index()] = Some(model);
+                bank.tex_entries.push(entry);
+            }
+        }
+    }
     commands.insert_resource(bank);
 }
 

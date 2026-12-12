@@ -43,7 +43,7 @@ const PYLON_GRACE: f32 = 0.3;
 /// crown (2.95) hits — no gap at the upper collar (y ~ 2.06).
 pub const PYLON_SPHERES: [(f32, f32); 3] = [(0.55, 0.85), (1.45, 0.65), (2.48, 0.62)];
 /// Height of the tether emitter on a pylon.
-const PYLON_TOP: f32 = 2.6;
+const PYLON_TOP: f32 = 2.79;
 /// Height of the boss's recessed Signal Core (attack origin; matches the sculpt).
 const CORE_HEIGHT: f32 = 2.74;
 /// Height of the upper Signal Shield collar the pylon tethers lock onto (kept
@@ -169,6 +169,8 @@ pub struct BossState {
     /// Remaining attack telegraph (> 0 while charging `next_attack`).
     pub telegraph: f32,
     pub next_attack: BossAttack,
+    /// World-space lock at the start of the tell. Strafing after this beats the central bolt.
+    pub aim: Vec3,
     pub pylons_alive: usize,
     /// Grace after a shield goes up before it can shatter.
     pub raise_grace: f32,
@@ -187,6 +189,7 @@ impl BossState {
             attack_timer: 2.0,
             telegraph: 0.0,
             next_attack: BossAttack::HellfireBarrage,
+            aim: Vec3::ZERO,
             pylons_alive: 0,
             raise_grace: 0.0,
             last_shield_hits: 0,
@@ -222,6 +225,7 @@ pub fn advance_boss_phase(state: &mut BossState, enemy: &mut Enemy, pylons_alive
         if state.raise_grace <= 0.0 && pylons_alive == 0 {
             state.phase = state.phase.after_pylons_cleared();
             enemy.stun_timer = enemy.stun_timer.max(BOSS_SHIELD_STUN);
+            state.telegraph = 0.0;
             out = BossTransition::Shatter;
         }
     } else {
@@ -283,9 +287,30 @@ pub fn pylon_ray_hit(base: Vec3, origin: Vec3, dir: Vec3) -> Option<f32> {
         .reduce(f32::min)
 }
 
-/// Cyan-violet tether beam (child of a pylon, stretched to the boss core).
+/// All three parts live under the pylon, so its death severs the link immediately.
 #[derive(Component)]
-pub struct BossTether;
+pub enum BossTether {
+    Beam,
+    Pulse,
+    Socket,
+}
+
+// Keep the ellipsoid upright. The open centre of the lattice faces the
+// viewer, and every contact uses the same world-space surface as the mesh.
+fn field_contact(boss: Vec3, ray: Vec3, scale: f32) -> Vec3 {
+    let center = boss + Vec3::Y * SHELL_HEIGHT;
+    center + (ray / SHELL_SCALE).normalize_or(Vec3::Z) * SHELL_SCALE * scale
+}
+
+fn shield_socket(boss: Vec3, emitter: Vec3, scale: f32) -> Vec3 {
+    let toward = (emitter - boss).with_y(0.0).normalize_or(Vec3::Z);
+    let latitude = (TETHER_ANCHOR_HEIGHT - SHELL_HEIGHT) / SHELL_SCALE.y;
+    field_contact(boss, toward * SHELL_SCALE.x * (1.0 - latitude * latitude).sqrt() + Vec3::Y * (TETHER_ANCHOR_HEIGHT - SHELL_HEIGHT), scale)
+}
+
+fn field_scale(t: f32, spark: f32) -> f32 {
+    1.0 + 0.012 * (t * 3.0).sin() + 0.065 * (spark / 0.12)
+}
 
 /// Translucent shield shell (child of the boss root).
 #[derive(Component)]
@@ -359,14 +384,15 @@ pub fn spawn_pylon(commands: &mut Commands, a: &EnemyAssets, pos: Vec3, boss: En
         commands.spawn((ChildOf(visual), Mesh3d(part.mesh.clone()), MeshMaterial3d(part.material.clone()), Transform::IDENTITY));
     }
     spawn_rig(commands, root, &a.pylon_ring);
-    commands.spawn((
-        ChildOf(root),
-        BossTether,
-        Mesh3d(a.cylinder.clone()),
-        MeshMaterial3d(a.boss_tether.clone()),
-        Transform::from_xyz(0.0, PYLON_TOP, 0.0),
-        Visibility::Hidden,
-    ));
+    for (part, mesh, mat) in [
+        (BossTether::Beam, &a.cylinder, &a.boss_tether),
+        (BossTether::Pulse, &a.sphere, &a.caco_iris),
+        (BossTether::Socket, &a.ring, &a.pylon_core),
+    ] {
+        commands.spawn((
+            ChildOf(root), part, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, Visibility::Hidden,
+        ));
+    }
     commands.spawn((
         ChildOf(root),
         CullableLight::for_range(9.0),
@@ -452,29 +478,67 @@ fn prewarm_boss_fades(fx: Res<FxAssets>, mut materials: ResMut<Assets<StandardMa
     fx.prewarm_fades(&mut materials, &[SHIELD_GLOW, SHATTER_GLOW]);
 }
 
-/// Fire one boss attack pattern from the Signal Core toward `target`.
-fn fire_boss_attack(commands: &mut Commands, fx: &FxAssets, e: &Enemy, phase: BossPhase, attack: BossAttack, core: Vec3, target: Vec3) {
-    let fwd = (target - core).normalize_or(Vec3::NEG_Z);
-    match attack {
-        BossAttack::HellfireBarrage => {
-            let spread = phase.barrage_spread();
-            for k in 0..5 {
-                let a = -spread + spread * 0.5 * k as f32;
-                let d = Quat::from_rotation_y(a) * fwd;
-                let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * e.stats.proj_speed, e.stats.proj_damage, e.stats.proj_radius, BurstColor::Fire);
-                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
+/// Both the warning and release walk exactly the same lanes, including
+/// the second, elevated pattern in Overdrive.
+fn volley(st: &BossState, core: Vec3, mut emit: impl FnMut(BossAttack, Vec3, Vec3)) {
+    use BossAttack::*;
+    for attack in [HellfireBarrage, EmpVolley] {
+        let start = if st.next_attack == attack {
+            core
+        } else if st.phase == BossPhase::Overdrive {
+            core + Vec3::Y * 0.6
+        } else {
+            continue;
+        };
+        let fwd = (st.aim - start).normalize_or(Vec3::NEG_Z);
+        match attack {
+            HellfireBarrage => {
+                let spread = st.phase.barrage_spread();
+                for k in -2..=2 {
+                    emit(attack, start, Quat::from_rotation_y(spread * 0.5 * k as f32) * fwd);
+                }
+            }
+            EmpVolley => {
+                let n = st.phase.emp_bolts();
+                let flat = fwd.with_y(0.0).normalize_or(Vec3::NEG_Z);
+                let pitch = Vec3::Y * fwd.y.clamp(-0.4, 0.2);
+                for k in 0..n {
+                    let yaw = k as f32 * std::f32::consts::TAU / n as f32;
+                    emit(attack, start, (Quat::from_rotation_y(yaw) * flat + pitch).normalize());
+                }
             }
         }
-        BossAttack::EmpVolley => {
-            let n = phase.emp_bolts();
-            let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
-            let tilt = fwd.y.clamp(-0.4, 0.2);
-            for k in 0..n {
-                let d = (Quat::from_rotation_y(k as f32 * std::f32::consts::TAU / n as f32) * flat + Vec3::Y * tilt).normalize();
-                let shot = spawn_enemy_projectile(commands, fx, core + d * 1.6, d * (e.stats.proj_speed + 3.0), e.stats.proj_damage * 0.7, 0.3, BurstColor::Cyan);
-                commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
-            }
-        }
+    }
+}
+
+/// One luminous bead per outgoing lane. The bead makes the number and
+/// separation of lanes legible even when the fan is seen head-on.
+pub(crate) fn tell_mesh() -> Mesh {
+    let mut batch = crate::mesh_batch::MeshBatch::new();
+    batch.append(&Mesh::from(Cylinder::new(1.0, 1.0)), &Transform::IDENTITY);
+    let bead = Sphere::new(1.0).mesh().uv(10, 6);
+    batch.append(&bead, &Transform::from_xyz(0.0, 0.5, 0.0).with_scale(Vec3::new(3.2, 0.045, 3.2)));
+    batch.build().expect("carrier tell")
+}
+
+#[derive(Component)]
+struct CarrierTell(Entity);
+
+// Drive the tell from simulation time, even at low frame rates and across pause.
+// The arc grows out of the core and snaps off on release, stun or death.
+fn grow_tells(
+    mut commands: Commands,
+    bosses: Query<(&Enemy, &BossState)>,
+    mut tells: Query<(Entity, &CarrierTell, &mut Transform)>,
+) {
+    for (id, tell, mut tf) in &mut tells {
+        let Some((_, st)) = bosses.get(tell.0).ok().filter(|(e, st)| e.is_alive() && st.telegraph > 0.0) else {
+            commands.entity(id).try_despawn();
+            continue;
+        };
+        let k = 1.0 - st.telegraph / boss_telegraph_secs(st.phase);
+        let width = 0.018 + k * 0.036;
+        tf.scale = Vec3::new(width, 0.75 + k * 3.2, width);
     }
 }
 
@@ -502,12 +566,12 @@ pub fn carrier_daemon_system(
     players: Query<&Transform, With<Player>>,
     mut bosses: Query<(Entity, &mut Enemy, &mut BossState, &Transform), Without<Player>>,
     mut pylons: Query<(Entity, &mut BossPylon, &Transform, &Children), (Without<Enemy>, Without<Player>)>,
-    mut tethers: Query<(&mut Transform, &mut Visibility), (With<BossTether>, Without<BossPylon>, Without<Enemy>, Without<Player>)>,
+    mut tethers: Query<(&BossTether, &mut Transform, &mut Visibility), (Without<BossPylon>, Without<Enemy>, Without<Player>)>,
     mut visuals: Query<
         &mut Transform,
         (With<PylonVisual>, Without<PylonRingPivot>, Without<BossShieldShell>, Without<BossTether>, Without<BossPylon>, Without<Enemy>, Without<Player>),
     >,
-    mut shells: Query<(&mut Transform, &mut Visibility), (With<BossShieldShell>, Without<BossTether>, Without<BossPylon>, Without<Enemy>, Without<Player>)>,
+    mut shells: Query<(&mut Mesh3d, &mut Transform, &mut Visibility), (With<BossShieldShell>, Without<BossTether>, Without<BossPylon>, Without<Enemy>, Without<Player>)>,
     mut rings: Query<
         &mut Transform,
         (With<PylonRingPivot>, Without<BossShieldShell>, Without<BossTether>, Without<BossPylon>, Without<Enemy>, Without<Player>),
@@ -518,10 +582,36 @@ pub fn carrier_daemon_system(
     let ppos = players.single().map(|p| p.translation).ok();
     let mut rng = rand::rng();
 
+    // Resolve blocked hits once, before both the field and the tether sockets
+    // sample the same pulse envelope.
+    for (_, e, mut st, tf) in &mut bosses {
+        if !e.is_alive() {
+            continue;
+        }
+        let pos = tf.translation;
+        st.spark_cooldown = (st.spark_cooldown - dt).max(0.0);
+        st.toast_cooldown = (st.toast_cooldown - dt).max(0.0);
+        if e.shield_hits != st.last_shield_hits {
+            st.last_shield_hits = e.shield_hits;
+            if st.spark_cooldown <= 0.0 {
+                st.spark_cooldown = 0.12;
+                let toward = ppos.unwrap_or(pos + Vec3::Z) + Vec3::Y * crate::player::PLAYER_EYE_HEIGHT - (pos + Vec3::Y * SHELL_HEIGHT);
+                let impact = field_contact(pos, toward, field_scale(t, st.spark_cooldown));
+                spawn_burst(&mut commands, &fx, impact, BurstColor::Cyan, 8, 5.0, 0.08);
+                sfx.play(SfxEvent::Denied);
+            }
+            if st.toast_cooldown <= 0.0 {
+                st.toast_cooldown = 2.5;
+                feed.toast(BOSS_SHIELDED_TEXT, Color::srgb(0.55, 0.65, 1.0));
+            }
+        }
+    }
+
     // Pylons: deaths, strays, hit flash and tethers.
     for (pe, mut py, ptf, children) in &mut pylons {
-        let boss = bosses.get(py.boss).ok().filter(|(_, e, _, _)| e.is_alive()).map(|(_, e, _, tf)| (e.stats.eye_height, tf.translation));
-        let Some((_, boss_pos)) = boss else {
+        let boss = bosses.get(py.boss).ok().filter(|(_, e, _, _)| e.is_alive())
+            .map(|(_, _, st, tf)| (field_scale(t, st.spark_cooldown), tf.translation));
+        let Some((scale, boss_pos)) = boss else {
             // Boss gone (killed / vaporized): no stray pylons or tethers.
             commands.entity(pe).try_despawn();
             continue;
@@ -543,7 +633,7 @@ pub fn carrier_daemon_system(
         let s = 1.0 + py.hit_flash * 1.2;
         let flash_scale = Vec3::new(s, 1.0, s);
         let top = base + Vec3::Y * PYLON_TOP;
-        let delta = boss_pos + Vec3::Y * TETHER_ANCHOR_HEIGHT - top;
+        let delta = shield_socket(boss_pos, top, scale) - top;
         let len_sq = delta.length_squared();
         for c in children.iter() {
             if let Ok(mut vtf) = visuals.get_mut(c)
@@ -551,7 +641,7 @@ pub fn carrier_daemon_system(
             {
                 vtf.scale = flash_scale;
             }
-            if let Ok((mut ttf, mut tvis)) = tethers.get_mut(c) {
+            if let Ok((part, mut ttf, mut tvis)) = tethers.get_mut(c) {
                 let want = if len_sq < 1e-4 { Visibility::Hidden } else { Visibility::Inherited };
                 if *tvis != want {
                     *tvis = want;
@@ -560,11 +650,15 @@ pub fn carrier_daemon_system(
                     continue;
                 }
                 let len = len_sq.sqrt();
-                // Slim, crisp electric-cobalt beam.
-                let w = 0.032 + 0.012 * (t * 12.0 + base.x).sin().abs();
-                ttf.translation = Vec3::Y * PYLON_TOP + delta * 0.5;
+                let charge = (t * 1.15 + base.x * 0.23).rem_euclid(1.0);
+                let (fraction, size) = match part {
+                    BossTether::Beam => (0.5, Vec3::new(0.022, len, 0.022)),
+                    BossTether::Pulse => (charge, Vec3::new(0.069, 0.20_f32.min(len * 0.25), 0.069)),
+                    BossTether::Socket => (1.0, Vec3::splat(0.135 + 0.12 * charge.powi(6))),
+                };
+                ttf.translation = Vec3::Y * PYLON_TOP + delta * fraction;
                 ttf.rotation = Quat::from_rotation_arc(Vec3::Y, delta / len);
-                ttf.scale = Vec3::new(w, len, w);
+                ttf.scale = size;
             }
             if let Ok(mut rtf) = rings.get_mut(c) {
                 // Precessing orbit of the containment ring around the crystal crown.
@@ -626,35 +720,28 @@ pub fn carrier_daemon_system(
             BossTransition::None => {}
         }
 
-        // Shield feedback: sparks on absorbed hits + a throttled hint.
-        st.spark_cooldown = (st.spark_cooldown - dt).max(0.0);
-        st.toast_cooldown = (st.toast_cooldown - dt).max(0.0);
-        if e.shield_hits != st.last_shield_hits {
-            st.last_shield_hits = e.shield_hits;
-            if st.spark_cooldown <= 0.0 {
-                st.spark_cooldown = 0.12;
-                spawn_burst(&mut commands, &fx, core + Vec3::new(rng.random_range(-0.8..0.8), rng.random_range(-0.6..0.8), 0.0), BurstColor::Cyan, 8, 5.0, 0.08);
-                sfx.play(SfxEvent::Denied);
-            }
-            if st.toast_cooldown <= 0.0 {
-                st.toast_cooldown = 2.5;
-                feed.toast(BOSS_SHIELDED_TEXT, Color::srgb(0.55, 0.65, 1.0));
-            }
-        }
-
         // Shield shell.
-        if let Ok((mut stf, mut vis)) = shells.get_mut(st.shell) {
+        if let Ok((mut mesh, mut stf, mut vis)) = shells.get_mut(st.shell) {
             let want = if e.shielded { Visibility::Inherited } else { Visibility::Hidden };
             if *vis != want {
                 *vis = want;
             }
             if e.shielded {
-                let k = 1.0 + 0.05 * (t * 6.0).sin() + 0.25 * (st.spark_cooldown / 0.12);
+                let field = if st.pylons_alive == 1 { &ea.damaged_shield_mesh } else { &ea.boss_shield_mesh };
+                if mesh.0 != *field {
+                    mesh.0 = field.clone();
+                }
+                let k = field_scale(t, st.spark_cooldown);
                 stf.scale = SHELL_SCALE * k;
-                stf.rotation = Quat::from_rotation_y(t * 0.8);
+                let eye = ppos.unwrap_or(pos + Vec3::Z) + Vec3::Y * crate::player::PLAYER_EYE_HEIGHT;
+                let view = eye - pos;
+                stf.rotation = tf.rotation.inverse() * Quat::from_rotation_y(view.x.atan2(view.z));
             }
         }
 
+        if e.stun_timer > 0.0 {
+            st.telegraph = 0.0;
+        }
         // Attack patterns (telegraph -> fire), alternating Hellfire / EMP.
         // Frozen by `DevFreezeAi` (showcase shots never fire mid-pose).
         if let Some(pp) = ppos
@@ -668,13 +755,15 @@ pub fn carrier_daemon_system(
                 st.telegraph -= dt;
                 if st.telegraph <= 0.0 {
                     st.telegraph = 0.0;
-                    let attack = st.next_attack;
-                    fire_boss_attack(&mut commands, &fx, &e, st.phase, attack, core, chest);
-                    if st.phase == BossPhase::Overdrive {
-                        // Overdrive crossfire (telegraphed with dual Gold + Cyan bursts).
-                        let other = if attack == BossAttack::EmpVolley { BossAttack::HellfireBarrage } else { BossAttack::EmpVolley };
-                        fire_boss_attack(&mut commands, &fx, &e, st.phase, other, core + Vec3::Y * 0.6, chest);
-                    }
+                    volley(&st, core, |attack, from, dir| {
+                        let stats = &e.stats;
+                        let (speed, damage, radius, color) = match attack {
+                            BossAttack::HellfireBarrage => (stats.proj_speed, stats.proj_damage, stats.proj_radius, BurstColor::Fire),
+                            BossAttack::EmpVolley => (stats.proj_speed + 3.0, stats.proj_damage * 0.7, 0.3, BurstColor::Cyan),
+                        };
+                        let shot = spawn_enemy_projectile(&mut commands, &fx, from + dir * 1.6, dir * speed, damage, radius, color);
+                        commands.entity(shot).insert(ShotSource(e.kind, e.enraged));
+                    });
                     e.trigger_attack_anim(false);
                     sfx.play_at(SfxEvent::EnemyFire, core);
                     st.next_attack = if st.next_attack == BossAttack::HellfireBarrage { BossAttack::EmpVolley } else { BossAttack::HellfireBarrage };
@@ -689,6 +778,15 @@ pub fn carrier_daemon_system(
                     }
                     st.attack_timer = st.phase.attack_cooldown() * rng.random_range(0.9..1.15);
                     st.telegraph = boss_telegraph_secs(st.phase);
+                    st.aim = chest;
+                    sfx.play_at(SfxEvent::SniperLock, core);
+                    volley(&st, core, |attack, from, dir| {
+                        let mat = if attack == BossAttack::HellfireBarrage { &fx.gold } else { &fx.cyan_core };
+                        commands.spawn((
+                            LevelEntity, CarrierTell(be), Mesh3d(fx.carrier_tell.clone()), MeshMaterial3d(mat.clone()),
+                            Transform::from_translation(from + dir * 3.1).with_rotation(Quat::from_rotation_arc(Vec3::Y, dir)),
+                        ));
+                    });
                     let tip = core + (chest - core).normalize_or_zero() * 1.4;
                     if st.phase == BossPhase::Overdrive {
                         spawn_burst(&mut commands, &fx, tip, BurstColor::Gold, 10, 3.5, 0.14);
@@ -714,7 +812,7 @@ impl Plugin for BossPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BossHud>().add_systems(Startup, prewarm_boss_fades).add_systems(
             Update,
-            carrier_daemon_system.in_set(GameSet::Combat).after(CombatDamage).run_if(resource_exists::<LevelGrid>),
+            (carrier_daemon_system, grow_tells).chain().in_set(GameSet::Combat).after(CombatDamage).run_if(resource_exists::<LevelGrid>),
         );
     }
 }
