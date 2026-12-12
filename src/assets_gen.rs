@@ -1033,21 +1033,23 @@ fn build_theme_materials(theme: FloorTheme, surfaces: &crate::station::Surfaces,
     let spec = theme.spec();
     let tex_wall = surfaces.bulkhead.clone();
     let tex_floor = surfaces.deck.clone();
-    let tex_regolith = images.add(tint_canvas(regolith_texture(), spec.regolith_tint).into_image());
+    let mut regolith = textured(surfaces.basalt.clone(), 0.95, 0.0);
+    let [r, g, b] = spec.regolith_tint;
+    regolith.base_color = Color::srgb(r, g, b);
     let tex_catwalk = images.add(themed_catwalk_texture(&spec).into_image());
     let tex_pit = images.add(themed_pit_texture(&spec).into_image());
     let tex_ceiling = images.add(themed_ceiling_texture(&spec).into_image());
 
     // Wall blocks are unit-height cuboids scaled on Y; tile the texture so a
-    // 4m-wide face shows one tile per 4m of height too.
+    // 4m-wide face shows one panel per 4m of height from the 2x2 sheet.
     let wall_block_h = crate::level::CEILING_HEIGHT - crate::level::SLAB_BOTTOM;
     let tall_block_h = crate::level::ATRIUM_WALL_HEIGHT - crate::level::SLAB_BOTTOM;
     // Darker themes get a touch more metal sheen so silhouettes still read.
     let (rough, metal) = if spec.wall_tint[0] < 0.5 { (0.45, 0.7) } else { (0.75, 0.35) };
     let mut wall = textured(tex_wall.clone(), rough, metal);
-    wall.uv_transform = Affine2::from_scale(Vec2::new(1.0, wall_block_h / CELL_SIZE));
+    wall.uv_transform = Affine2::from_scale(Vec2::new(0.5, 0.5 * wall_block_h / CELL_SIZE));
     let mut wall_tall = textured(tex_wall, rough, metal);
-    wall_tall.uv_transform = Affine2::from_scale(Vec2::new(1.0, tall_block_h / CELL_SIZE));
+    wall_tall.uv_transform = Affine2::from_scale(Vec2::new(0.5, 0.5 * tall_block_h / CELL_SIZE));
     let tint = |rgb: [f32; 3]| {
         let [r, g, b] = rgb.map(|c| 0.36 + 0.64 * c);
         Color::srgb(r, g, b)
@@ -1092,7 +1094,7 @@ fn build_theme_materials(theme: FloorTheme, surfaces: &crate::station::Surfaces,
         wall: materials.add(wall),
         wall_tall: materials.add(wall_tall),
         floor: materials.add(deck),
-        regolith: materials.add(textured(tex_regolith, 0.95, 0.0)),
+        regolith: materials.add(regolith),
         catwalk: materials.add(textured(tex_catwalk, 0.6, 0.6)),
         ceiling: materials.add(textured(tex_ceiling, 0.9, 0.2)),
         lava: materials.add(lava),

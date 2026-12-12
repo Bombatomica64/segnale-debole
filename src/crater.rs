@@ -149,8 +149,10 @@ pub(crate) fn build(
         let a = TAU * (k as f32 + 0.46) / 13.;
         let dir = Vec3::new(a.sin(), 0., -a.cos());
         let lateral = Vec3::Y.cross(dir);
-        let origin = dir * (72. + hash_noise(k, 0, 9) * 22.);
-        let h = 24. + hash_noise(k, 0, 3) * 21.;
+        // The largest floor is 136 m square. Keep even the widest foot
+        // outside its 96.2 m circumradius.
+        let origin = dir * (106. + hash_noise(k, 0, 9) * 13.);
+        let h = 30. + hash_noise(k, 0, 3) * 26.;
         let at = |side: f32, t: f32| origin + Vec3::Y * (h * t) + lateral * side * (3.4 - 2.85 * t);
         for side in [-1., 1.] {
             strut(&mut towers, &block, at(side, 0.), at(side, 1.), 0.47);

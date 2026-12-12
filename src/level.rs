@@ -1207,7 +1207,8 @@ pub(crate) fn build_level_if_needed(
     };
     spawn_level_geometry(&mut commands, &g, &assets, &mut meshes, lights);
     if let Some(crater) = crater {
-        crater.spawn(&mut commands, g.tower_world());
+        let center = Vec3::new(g.width as f32, 0.0, g.depth as f32) * (CELL_SIZE * 0.5);
+        crater.spawn(&mut commands, center);
     }
     info!(
         "Floor {} built: {}x{} cells, {} jammers, {} lights (seed {:#x})",
@@ -1432,6 +1433,7 @@ fn side_of(n: Vec3) -> Option<IVec2> {
 /// primitives the geometry used before batching).
 struct LevelSourceMeshes {
     block: Mesh,
+    alternate: Mesh,
     ceiling: Mesh,
     pillar: Mesh,
     lamp: Mesh,
@@ -1441,7 +1443,8 @@ struct LevelSourceMeshes {
 impl LevelSourceMeshes {
     fn new() -> Self {
         LevelSourceMeshes {
-            block: crate::station::block(),
+            block: crate::station::block(0.0),
+            alternate: crate::station::block(1.0),
             ceiling: Mesh::from(Cuboid::new(CELL_SIZE, 0.3, CELL_SIZE)),
             pillar: Mesh::from(Cylinder::new(PILLAR_RADIUS, 1.0)),
             lamp: Mesh::from(Cuboid::new(0.9, 0.12, 0.4)),
@@ -1559,7 +1562,8 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
                     let mat = if top > CEILING_HEIGHT { &a.wall_tall } else { &a.wall };
                     let tf = Transform::from_translation(center.with_y(SLAB_BOTTOM + h * 0.5)).with_scale(Vec3::new(1.0, h, 1.0));
                     // Hidden: the bottom, and sides pressed against an equal-or-taller wall.
-                    batches.batch(mat).append_filtered(&src.block, &tf, |n| {
+                    let wall = if (x + z) % 3 == 0 { &src.alternate } else { &src.block };
+                    batches.batch(mat).append_filtered(wall, &tf, |n| {
                         if n.y < -0.5 {
                             return false;
                         }

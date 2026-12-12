@@ -35,6 +35,8 @@ fn bolt(x: i32, y: i32, c: Rgb) -> Rgb {
 }
 
 fn enamel(x: i32, y: i32, grain: f32, rust: f32) -> Rgb {
+    let kind = (x / 256) + 2 * (y / 256);
+    let (x, y) = (x % 256, y % 256);
     let u = x.min(255 - x);
     let v = y.min(255 - y);
     let d = plate(x - 6, y - 5, 244, 246, 14);
@@ -68,7 +70,27 @@ fn enamel(x: i32, y: i32, grain: f32, rust: f32) -> Rgb {
             4.. => [107, 120, 125],
             _ => c,
         };
-        if (47..105).contains(&y) && (47..209).contains(&x) && x.min(255 - x) + (y - 47).min(104 - y) > 52 {
+        if kind == 1 || kind == 2 {
+            // Alternating solid pressure doors and narrow observation slits.
+            if seam >= 4 {
+                c = if kind == 1 { [112, 124, 125] } else { [66, 77, 85] };
+                let rib = (x + (y - 78).abs() / 2) % 66;
+                if kind == 1 && (14..24).contains(&rib) {
+                    c = if rib == 14 { [163, 164, 151] } else { [77, 91, 94] };
+                }
+                if kind == 2 && u > 46 && (51..99).contains(&y) {
+                    c = match y {
+                        51..=56 => [12, 17, 25],
+                        57..=60 => [128, 155, 151],
+                        61..=86 => [25, 45, 59],
+                        _ => [37, 57, 69],
+                    };
+                    if u < 66 || (115..120).contains(&u) {
+                        c = [20, 26, 31];
+                    }
+                }
+            }
+        } else if (47..105).contains(&y) && (47..209).contains(&x) && x.min(255 - x) + (y - 47).min(104 - y) > 52 {
             c = match (y - 47) % 10 {
                 0..=1 => [144, 150, 143],
                 2..=4 => [65, 77, 85],
@@ -137,13 +159,13 @@ fn deck(x: i32, y: i32, grain: f32, rust: f32) -> Rgb {
     scale(c, 0.8 + rust * 0.30 + (grain - 0.5) * 0.15)
 }
 
-fn tile(draw: fn(i32, i32, f32, f32) -> Rgb) -> Image {
-    let mut c = Canvas::new(256);
+fn tile(size: u32, draw: fn(i32, i32, f32, f32) -> Rgb) -> Image {
+    let mut c = Canvas::new(size);
     c.fill_with(|x, y| {
         let stain = hash_noise(x / 8, y / 8, 802) * 0.35 + hash_noise(x / 2, y / 2, 777) * 0.30 + hash_noise(x / 17, y / 22, 321) * 0.35;
         draw(x as i32, y as i32, hash_noise(x, y, 94), stain)
     });
-    let mut img = crate::enemy_meshes::rgba_to_uv_image_mipmapped(&c.data, 256, 256, false).expect("station tile");
+    let mut img = crate::enemy_meshes::rgba_to_uv_image_mipmapped(&c.data, size, size, false).expect("station tile");
     if let ImageSampler::Descriptor(ref mut d) = img.sampler {
         d.address_mode_u = ImageAddressMode::Repeat;
         d.address_mode_v = ImageAddressMode::Repeat;
@@ -151,7 +173,26 @@ fn tile(draw: fn(i32, i32, f32, f32) -> Rgb) -> Image {
     img
 }
 
+// Periodic, wind-scoured basalt. Long bands carry the shape at a distance.
+// Sparse chipped stones keep detail just underfoot without sparkling on the move.
+fn basalt(x: i32, y: i32, grain: f32, rust: f32) -> Rgb {
+    let u = (x as f32 + 0.5) * std::f32::consts::TAU / 256.;
+    let v = (y as f32 + 0.5) * std::f32::consts::TAU / 256.;
+    let bed = (v * 3. + u + (2. * u).sin() + 0.45 * (5. * v - u).sin()).sin();
+    let ridge = (v * 13. + u * 4. + bed * 3. + (u * 6.).sin()).sin();
+    let mut c = [139, 80, 57];
+    let chip = hash_noise((x / 8) as u32, (y / 8) as u32, 17);
+    if chip > 0.86 {
+        let r = ((x % 8) - 4).abs() + ((y % 8) - 4).abs();
+        if r <= (chip * 20.) as i32 - 16 {
+            c = if y % 8 <= 2 { [179, 126, 91] } else { [74, 49, 42] };
+        }
+    }
+    scale(c, 0.73 + 0.11 * bed + 0.045 * ridge + 0.25 * rust + 0.26 * grain)
+}
+
 pub(crate) struct Surfaces {
+    pub basalt: Handle<Image>,
     pub bulkhead: Handle<Image>,
     pub deck: Handle<Image>,
 }
@@ -159,8 +200,9 @@ pub(crate) struct Surfaces {
 impl Surfaces {
     pub fn new(images: &mut Assets<Image>) -> Self {
         Self {
-            bulkhead: images.add(tile(enamel)),
-            deck: images.add(tile(deck)),
+            basalt: images.add(tile(256, basalt)),
+            bulkhead: images.add(tile(512, enamel)),
+            deck: images.add(tile(256, deck)),
         }
     }
 }
@@ -198,7 +240,7 @@ fn badge(x: i32, y: i32, grain: f32, rust: f32) -> Rgb {
 }
 
 pub(crate) fn sign_material(images: &mut Assets<Image>) -> StandardMaterial {
-    let tex = images.add(tile(badge));
+    let tex = images.add(tile(256, badge));
     StandardMaterial {
         base_color_texture: Some(tex.clone()),
         emissive_texture: Some(tex),
@@ -225,9 +267,9 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
             b.add(&block, &a.strip, at(0., y - 0.09, 0.263).with_scale(Vec3::new(2.94, 0.085, 0.05)));
             for side in [-1., 1.] {
                 b.add(
-                    &block,
+                    &sign,
                     &theme.accent_emissive,
-                    at(side * 1.72, 0.36, 0.08).with_scale(Vec3::new(0.35, 0.065, 0.09)),
+                    at(side * 1.72, 0.36, 0.125).with_scale(Vec3::new(0.35, 0.065, 1.0)),
                 );
                 b.add(
                     &block,
@@ -279,6 +321,11 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
         );
         b.add(&sign, &a.badge, at(0., 6.29, z + 0.53).with_scale(Vec3::splat(1.01)));
         for side in [-1., 1.] {
+            b.add(
+                &block,
+                &theme.trim,
+                at(side * 2.92, 7.01, z).with_scale(Vec3::new(0.44, 0.55, 0.64)),
+            );
             let mut bracket = at(side * 3.23, 5.51, z);
             bracket.rotation *= Quat::from_rotation_z(side * 0.80);
             b.add(&rib, &theme.trim, bracket);
@@ -314,7 +361,7 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
 
 // Cuboid's default UVs turn the end walls sideways. Project every vertical
 // face with V down, preserving Bevy's mapping on the horizontal faces.
-pub(crate) fn block() -> Mesh {
+pub(crate) fn block(offset: f32) -> Mesh {
     use bevy::mesh::VertexAttributeValues::Float32x3;
     let size = crate::level::CELL_SIZE;
     let mut m = Mesh::from(Cuboid::new(size, 1., size));
@@ -331,7 +378,7 @@ pub(crate) fn block() -> Mesh {
             if ny.abs() > 0.5 {
                 [0.5 + x / size, 0.5 + z / size]
             } else {
-                [0.5 + (nz * x - nx * z) / size, 0.5 - y]
+                [offset + 0.5 + (nz * x - nx * z) / size, 0.5 - y]
             }
         })
         .collect();
