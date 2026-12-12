@@ -76,6 +76,7 @@ pub struct PhoneApps {
     pub ping_cooldown: f32,
     /// A fixed jammer yields one pulse for this floor’s SOS.
     pub backfeed: u8,
+    pub backfeed_flash: f32,
     pub overload_cooldown: f32,
     pub ping_active_timer: f32,
     pub overload_flash_timer: f32,
@@ -206,6 +207,7 @@ impl PhoneApps {
         self.spoof_cooldown = (self.spoof_cooldown - dt).max(0.0);
         self.punch_cooldown = (self.punch_cooldown - dt).max(0.0);
         self.punch_anim = (self.punch_anim - dt / crate::phone_combat::PUNCH_ANIM_SECS).max(0.0);
+        self.backfeed_flash = (self.backfeed_flash - dt).max(0.0);
         self.parry_flash = (self.parry_flash - dt).max(0.0);
         self.flash_cooldown = (self.flash_cooldown - dt).max(0.0);
         self.flash_anim = (self.flash_anim - dt / crate::phone_combat::FLASH_ANIM_SECS).max(0.0);
@@ -263,11 +265,7 @@ fn trace_route(commands: &mut Commands, fx: &FxAssets, materials: &mut Assets<St
         // one cell so each arrow lies entirely on one inclined plane.
         let mut p = start + dir * 1.0;
         p.y = sample_floor_height(grid, p.x, p.z).unwrap_or(start.y) + 0.078;
-        let up = match grid.cell(edge[0]) {
-            crate::level::Cell::Ramp { dir, high_height, low_height } =>
-                (Vec3::Y - dir.world_dir() * ((high_height - low_height) / crate::level::CELL_SIZE)).normalize(),
-            _ => Vec3::Y,
-        };
+        let up = grid.cell(edge[0]).surface_normal();
         let fade = FxFade::new(fx.fade_palette(materials, TRACE_TINT, 0.95));
         let rotation = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(crate::level::yaw_facing(dir.xz()));
         commands.spawn((
@@ -550,7 +548,7 @@ pub(crate) fn phone_apps(
             apps.backfeed -= 1;
             let armor = (player.max_armor - player.armor).clamp(0.0, 5.0 * caught.min(5) as f32);
             player.armor += armor;
-            apps.parry_flash = 0.32;
+            apps.backfeed_flash = 0.55;
             spawn_shockwave(&mut commands, &fx, &mut materials, center, BACKFEED_RADIUS, 0.45, TRACE_TINT, 0.95, true);
             sfx.play(SfxEvent::PhoneParry);
             feed.toast(format!("BACKFEED  /  {caught} CAUGHT  +{armor:.0} ARMOR"), TRACE_TINT);

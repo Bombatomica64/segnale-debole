@@ -8,6 +8,7 @@ pub mod audio;
 pub mod baked_light;
 pub mod boss;
 pub mod compendium;
+mod contact;
 mod crater;
 pub mod decals;
 pub mod bot_input;
@@ -130,7 +131,7 @@ impl Plugin for GamePlugin {
         let store = meta::ProfileStore::open(meta::resolve_profile_path(true));
         app.insert_resource(store).add_plugins((CoreGameplayPlugin, hud::HudPlugin));
         // Baked lamp light, bounce + AO for the level (windowed builds; headless tests keep real-time lights).
-        app.add_plugins(baked_light::BakedLightPlugin);
+        app.add_plugins((baked_light::BakedLightPlugin, contact::ContactPlugin));
         app.add_systems(PreStartup, crater::build);
         // Exact-result lighting shortcut in Bevy's PBR shader (render builds only).
         app.add_plugins(shader_patch::ShaderPatchPlugin);

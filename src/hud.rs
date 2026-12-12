@@ -2434,8 +2434,7 @@ pub fn boss_tag_color(hud: &BossHud) -> Color {
     }
 }
 
-/// Top status line while the boss holds the upload (the uplink panel under
-/// it carries [`crate::boss::BOSS_HOLD_TEXT`]).
+/// The label below this line gives the current phase objective.
 pub const BOSS_HOLD_STATUS: &str = "SOS HELD  /  99%";
 
 /// Top status line while uploading (boss floors hold at 99%).
@@ -4171,8 +4170,8 @@ fn update_hud(
             HudText::Status => {
                 let (_, line, c) = status_line(&run, &trial, &ext, &signal);
                 if !is_trial && signal.bars == 0 && !signal.near_tower && matches!(*ext, ExtractionState::Searching { .. }) {
-                    let key = mode.pick3("[RMB]", "[LT]", "[PING]");
-                    let _ = write!(b, "OFFLINE  /  {key} PING");
+                    let action = mode.pick3("[RMB] PING", "[LT] PING", "TAP [PING]");
+                    let _ = write!(b, "OFFLINE  /  {action}");
                 } else {
                     b.push_str(line);
                 }

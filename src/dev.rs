@@ -4,12 +4,12 @@
 //!   capture a zero-bar Ping (`trace.png`), teleport near the Signal Tower and capture `tower.png`, the Milestone 30
 //!   wall-flush telecom props (`props.png`) and the Atrium relay dish crown
 //!   (`atrium_dish.png`), then a jammer
-//!   (`jammer.png`), the SOS uplink HUD (`uplink.png`), a staged firefight with
+//!   (`jammer.png`), SOS (`uplink.png`), Backfeed (`backfeed.png`), a staged firefight with
 //!   all four demons and the dual-wield viewmodels (`combat.png`), and finally
-//!   the App Store upgrade screen (`upgrades.png`), then jumps to the Floor 5
+//!   the App Store (`upgrades.png`), sectors 2–4 (`sector-N.png`) and the Floor 5
 //!   boss arena for `boss.png` (shielded Carrier Daemon + 2 Shield Pylons, a
 //!   Phase Stalker and a Relay Sniper, Signal-Mortar in hand, boss plate +
-//!   held uplink + alert banner all live) and exits. Used for headless
+//!   held uplink), then releases AI for the first volley (`windup.png`). Used for headless
 //!   visual checks (xvfb). The player is invulnerable during the tour.
 //! - `SEGNALE_BOT_TEST=<dir>`: autonomous playtest bot (see `playtest_bot.rs`):
 //!   plays menu -> Floor 1 -> SOS -> App Store -> Floor 2 through virtual input,
@@ -565,8 +565,7 @@ fn boss_arena_point(grid: &LevelGrid, dist: f32, lat: f32) -> Vec3 {
     p
 }
 
-/// Capture the App Store screen, then jump to the Floor 5 boss arena
-/// (`screenshot_tour` stages 20+ take `boss.png` and exit).
+/// Capture the first store, then continue the sector tour through the Carrier.
 fn screenshot_store(
     mut commands: Commands,
     time: Res<Time>,

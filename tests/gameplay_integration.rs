@@ -3105,7 +3105,8 @@ fn endless_overdrive_continues_past_victory_and_records_once() {
             let texts = ui_texts(&mut app);
             assert!(texts.iter().any(|t| t == "THE CARRIER DAEMON"), "boss plate header");
             assert!(texts.iter().any(|t| t == "PHASE I"), "boss phase tag");
-            assert!(texts.iter().any(|t| t == "CARRIER DAEMON ALIVE - EXTRACTION LOCKED"), "hold status: {texts:?}");
+            assert!(texts.iter().any(|t| t == "KILL THE CARRIER TO EXTRACT"));
+            assert!(texts.iter().any(|t| t == "SOS HELD  /  99%"), "hold status: {texts:?}");
             assert!(texts.iter().any(|t| t == "UPLINK HELD AT 99% // KILL THE CARRIER DAEMON TO EXTRACT"), "hold banner: {texts:?}");
         }
         fast_clear_floor(&mut app);
@@ -4302,7 +4303,7 @@ fn deploy_cold_open_fatalities_and_boss_call_declined() {
     // Deploy cold open: SEARCHING... flash + sector subtitle.
     let n = app.world().resource::<PhoneNotifState>().clone();
     assert_eq!(n.banner(), Some((NotifKind::Searching, SEARCHING_TEXT)));
-    assert!(app.world().resource::<HudFeed>().toasts.iter().any(|t| t.text == "SECTOR 01 // BASEMENT GARAGE"));
+    assert!(app.world().resource::<HudFeed>().toasts.iter().any(|t| t.text == "SECTOR 01 // RUST BUNKER"));
     // Pause / resume never replays it.
     tap(&mut app, KeyCode::Escape);
     tap(&mut app, KeyCode::Escape);

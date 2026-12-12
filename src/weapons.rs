@@ -1348,9 +1348,14 @@ fn spawn_viewmodels(
     }
     // Curled thumb gripping the lower-left armor bumper cleanly clear of the OLED screen!
     vb.part(proot, &src.cap, &glove, Vec3::new(-0.080, -0.098, 0.011), Vec3::new(0.018, 0.030, 0.018), Quat::from_rotation_z(-0.42));
-    // Left armored forearm descending into bottom-left corner.
-    vb.part(proot, &src.cap, &glove, Vec3::new(-0.045, -0.20, -0.065), Vec3::new(0.082, 0.11, 0.072), Quat::from_rotation_x(0.45) * Quat::from_rotation_z(-0.22));
-    vb.part(proot, &src.cyl, &glove_plate, Vec3::new(-0.036, -0.165, -0.05), Vec3::new(0.048, 0.034, 0.048), Quat::from_rotation_x(0.45) * Quat::from_rotation_z(-0.22));
+    // Taper back toward the camera so the cuff stays connected during a cast.
+    let wrist = Vec3::new(-0.027, -0.137, -0.031);
+    let axis = Vec3::new(-0.115, -0.157, 0.118);
+    let orient = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
+    let sleeve = sculpt::tapered_prism(12, 0.039, 0.064, axis.length(), true);
+    vb.part(proot, &sleeve, &glove, wrist + axis * 0.5, Vec3::ONE, orient);
+    vb.part(proot, &src.cyl, &glove_plate, wrist + axis * 0.12, Vec3::new(0.048, 0.031, 0.048), orient);
+    vb.part(proot, &src.cyl, &brushed, wrist + axis * 0.21, Vec3::new(0.047, 0.006, 0.047), orient);
     for (parent, mesh, mat) in vb.finish(&mut meshes) {
         commands.spawn(vm_part(parent, &mesh, &mat, Vec3::ZERO, Vec3::ONE, Quat::IDENTITY));
     }

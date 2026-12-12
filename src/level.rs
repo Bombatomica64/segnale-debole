@@ -99,6 +99,13 @@ pub enum Cell {
 }
 
 impl Cell {
+    pub(crate) fn surface_normal(self) -> Vec3 {
+        match self {
+            Cell::Ramp { dir, high_height, low_height } => (Vec3::Y - dir.world_dir() * ((high_height - low_height) / CELL_SIZE)).normalize(),
+            _ => Vec3::Y,
+        }
+    }
+
     pub fn is_wall(self) -> bool {
         matches!(self, Cell::Wall)
     }

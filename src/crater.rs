@@ -152,7 +152,7 @@ pub(crate) fn build(
         // The largest floor is 136 m square. Keep even the widest foot
         // outside its 96.2 m circumradius.
         let origin = dir * (106. + hash_noise(k, 0, 9) * 13.);
-        let h = 30. + hash_noise(k, 0, 3) * 26.;
+        let h = 42. + hash_noise(k, 0, 3) * 27.;
         let at = |side: f32, t: f32| origin + Vec3::Y * (h * t) + lateral * side * (3.4 - 2.85 * t);
         for side in [-1., 1.] {
             strut(&mut towers, &block, at(side, 0.), at(side, 1.), 0.47);
