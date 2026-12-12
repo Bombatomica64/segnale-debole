@@ -3189,6 +3189,7 @@ fn detonate_rocket(
 
 #[allow(clippy::too_many_arguments)]
 fn jammer_deaths(
+    mut apps: ResMut<PhoneApps>,
     mut commands: Commands,
     fx: Res<FxAssets>,
     pickups: Res<PickupAssets>,
@@ -3221,7 +3222,12 @@ fn jammer_deaths(
         run.jammers_destroyed += 1;
         style.push(crate::style::StyleAction::JammerDestroyed);
         sfx.play_at(SfxEvent::JammerDestroyed, base + Vec3::Y * 2.0);
-        feed.toast("JAMMER DESTROYED - SIGNAL BOOSTED", Color::srgb(0.3, 1.0, 0.8));
+        if apps.backfeed < crate::apps::BACKFEED_CAP {
+            apps.backfeed += 1;
+            feed.toast(format!("BACKFEED x{}  /  PING CATCHES SHOTS IN SOS", apps.backfeed), Color::srgb(1.0, 0.78, 0.25));
+        } else {
+            feed.toast("JAMMER DOWN  /  BACKFEED FULL", Color::srgb(0.3, 1.0, 0.8));
+        }
         feed.hit(true);
         if mods.jammer_hijack {
             spawn_hijack_hotspot(&mut commands, &fx, &mut materials, &mut feed, base);

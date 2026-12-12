@@ -1,7 +1,7 @@
 //! Developer hooks driven by environment variables (no effect when unset):
 //! - `SEGNALE_AUTOSTART=1`: skip the main menu and start a run immediately.
 //! - `SEGNALE_SHOTS=<dir>`: (implies autostart) capture `spawn.png`, then
-//!   teleport near the Signal Tower and capture `tower.png`, the Milestone 30
+//!   capture a zero-bar Ping (`trace.png`), teleport near the Signal Tower and capture `tower.png`, the Milestone 30
 //!   wall-flush telecom props (`props.png`) and the Atrium relay dish crown
 //!   (`atrium_dish.png`), then a jammer
 //!   (`jammer.png`), the SOS uplink HUD (`uplink.png`), a staged firefight with
@@ -289,6 +289,7 @@ fn screenshot_tour(
     (ea, mut apps, mut feed): (Res<EnemyAssets>, ResMut<PhoneApps>, ResMut<HudFeed>),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bosses: Query<(Entity, &mut Enemy, &mut BossState)>,
+    (fx, mut jammers): (Res<crate::fx::FxAssets>, Query<(&mut crate::level::DemonJammer, &Transform), Without<Player>>),
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
@@ -322,6 +323,12 @@ fn screenshot_tour(
     match (cfg.stage, cfg.timer) {
         (0, t) if t > 4.0 => {
             shot(&mut commands, "spawn.png");
+            commands.insert_resource(DevFreezeAi);
+            apps.force_ping = true;
+            cfg.stage = 90;
+        }
+        (90, t) if t > 4.65 => {
+            shot(&mut commands, "trace.png");
             cfg.stage = 1;
         }
         (1, t) if t > 5.0 => {
@@ -373,6 +380,14 @@ fn screenshot_tour(
         }
         (4, t) if t > 12.0 => {
             shot(&mut commands, "jammer.png");
+            cfg.stage = 91;
+        }
+        (91, t) if t > 12.5 => {
+            for (mut jammer, tf) in &mut jammers {
+                if grid.world_to_cell(tf.translation) == grid.jammers[0] {
+                    crate::weapons::damage_jammer(&mut jammer, 1000.0);
+                }
+            }
             cfg.stage = 5;
         }
         (5, t) if t > 13.0 => {
@@ -396,6 +411,23 @@ fn screenshot_tour(
         }
         (6, t) if t > 16.5 => {
             shot(&mut commands, "uplink.png");
+            cfg.stage = 92;
+        }
+        (92, t) if t > 16.9 => {
+            // Exercise the real Backfeed cast with a small incoming volley.
+            let start = grid.cell_center(grid.rooms[0].min);
+            place_at(start, start + Vec3::Z * 9.0 + Vec3::Y * 1.5);
+            for x in [-1.0, 0.25, 1.5] {
+                crate::enemies::spawn_enemy_projectile(
+                    &mut commands, &fx, start + Vec3::new(x, 1.5, 6.0), -Vec3::Z * 4.0, 8.0, 0.22, crate::fx::BurstColor::Fire,
+                );
+            }
+            apps.force_ping = true;
+            cfg.stage = 93;
+        }
+        (93, _) => {
+            shot(&mut commands, "backfeed.png");
+            apps.ping_cooldown = 0.0;
             cfg.stage = 7;
         }
         (7, t) if t > 17.5 => {

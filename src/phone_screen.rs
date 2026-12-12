@@ -15,7 +15,7 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::apps::{app_block_reason, overload_cooldown, ping_cooldown, PhoneApps, OVERLOAD_MIN_BARS, PING_MIN_BARS};
+use crate::apps::{app_block_reason, overload_cooldown, ping_cooldown, PhoneApps, OVERLOAD_MIN_BARS};
 use crate::phone_combat::{flash_cooldown, FLASH_MIN_BARS};
 use crate::extraction::ExtractionState;
 use crate::audio::{SfxEvent, SfxQueue};
@@ -46,6 +46,7 @@ pub struct PhoneScreenSnapshot {
     pub near_tower: bool,
     pub tower_dir_angle: f32,
     pub tower_distance: f32,
+    pub backfeed: u8,
     pub ping_cd: f32,
     pub ping_max_cd: f32,
     pub overload_cd: f32,
@@ -95,6 +96,7 @@ impl Default for PhoneScreenSnapshot {
             near_tower: false,
             tower_dir_angle: 0.0,
             tower_distance: 42.0,
+            backfeed: 0,
             ping_cd: 0.0,
             ping_max_cd: 4.0,
             overload_cd: 0.0,
@@ -228,6 +230,7 @@ fn update_phone_screen(
         near_tower: signal.near_tower,
         tower_dir_angle: signal.tower_dir_angle,
         tower_distance: signal.tower_distance,
+        backfeed: apps.backfeed,
         ping_cd: apps.ping_cooldown,
         ping_max_cd: ping_cooldown(&mods).max(0.1),
         overload_cd: apps.overload_cooldown,
@@ -961,10 +964,14 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
     // ---- 5. Chunky At-a-Glance App Tiles (y = 170..212): PNG / FLSH / EMP ----
     let (ping_lbl, flash_lbl, emp_lbl) = tile_labels_for(s);
     let [(px0, tw), (px1, _), (px2, _)] = TILE_COLS;
-    if s.decoy_ready {
+    if s.backfeed > 0 && s.sos_progress.is_some() && s.ping_cd <= 0.0 {
+        draw_special_tile(&mut g, px0, 170, tw, 42, ping_lbl, "CATCH", [41, 22, 3], [255, 150, 43], [255, 225, 125], s.time);
+    } else if s.decoy_ready {
         draw_special_tile(&mut g, px0, 170, tw, 42, ping_lbl, "DECOY", [44, 26, 4], [255, 196, 48], [255, 214, 90], s.time);
+    } else if s.bars == 0 && s.ping_cd <= 0.0 {
+        draw_special_tile(&mut g, px0, 170, tw, 42, ping_lbl, "TRACE", [44, 34, 8], [255, 196, 48], [255, 214, 90], s.time);
     } else {
-        draw_app_tile(&mut g, px0, 170, tw, 42, ping_lbl, s.bars, PING_MIN_BARS, s.ping_cd, s.ping_max_cd, s.ping_flash > 0.0);
+        draw_app_tile(&mut g, px0, 170, tw, 42, ping_lbl, s.bars, 0, s.ping_cd, s.ping_max_cd, s.ping_flash > 0.0);
     }
     if s.flash_anim > 0.0 {
         // White-hot strobe tile while the LED fires.

@@ -1456,7 +1456,7 @@ pub struct LevelBatch;
 
 /// Default XZ chunk size (m) for heavy static level batches (override or set
 /// `0` via `SEGNALE_CHUNK_SIZE` on native builds for A/B testing).
-pub const DEFAULT_LEVEL_CHUNK_SIZE: f32 = 24.0;
+pub const DEFAULT_LEVEL_CHUNK_SIZE: f32 = 32.0;
 /// Only split batches with at least this many vertices so small material
 /// batches (floors, lamps, accents) stay one draw call while the heavy
 /// trim (~288k verts) and wall (~52k verts) meshes frustum-cull cleanly.

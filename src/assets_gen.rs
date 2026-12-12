@@ -166,7 +166,7 @@ impl FloorTheme {
                 floor_tint: [1.0, 1.0, 1.0],
                 regolith_tint: [1.0, 1.0, 1.0],
                 trim: [222, 170, 20],
-                gunmetal: Color::srgb(0.21, 0.26, 0.31),
+                gunmetal: Color::srgb(0.21, 0.26, 0.29),
                 pit_ramp: [[30, 8, 6], [255, 90, 10], [255, 240, 120]],
                 pit_emissive: [6.0, 3.0, 1.0],
             },

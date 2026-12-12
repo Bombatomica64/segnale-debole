@@ -187,9 +187,9 @@ fn tactical_callouts(
 
 /// The three rules of the bunker (short orbital-dispatch radio lines).
 pub const BRIEFING_RULES: [&str; 3] = [
-    "Follow the signal to the tower.",
-    "Break jammers to restore service.",
-    "Hold by the mast to start SOS.",
+    "Ping at zero bars to trace a path.",
+    "Break jammers to bank a charge.",
+    "Reach the tower and start SOS.",
 ];
 /// Seconds the briefing card stays up (it never blocks input).
 pub const BRIEFING_SECS: f32 = 7.0;
