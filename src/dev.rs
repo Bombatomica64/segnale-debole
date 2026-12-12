@@ -1,15 +1,16 @@
 //! Developer hooks driven by environment variables (no effect when unset):
 //! - `SEGNALE_AUTOSTART=1`: skip the main menu and start a run immediately.
+//! - `SEGNALE_SHIELD_SHOTS=<dir>`: jump to the Carrier and capture the field, pylon and charge.
 //! - `SEGNALE_SHOTS=<dir>`: (implies autostart) capture `spawn.png`, then
-//!   teleport near the Signal Tower and capture `tower.png`, the Milestone 30
+//!   capture a zero-bar Ping (`trace.png`), teleport near the Signal Tower and capture `tower.png`, the Milestone 30
 //!   wall-flush telecom props (`props.png`) and the Atrium relay dish crown
 //!   (`atrium_dish.png`), then a jammer
-//!   (`jammer.png`), the SOS uplink HUD (`uplink.png`), a staged firefight with
+//!   (`jammer.png`), SOS (`uplink.png`), Backfeed (`backfeed.png`), a staged firefight with
 //!   all four demons and the dual-wield viewmodels (`combat.png`), and finally
-//!   the App Store upgrade screen (`upgrades.png`), then jumps to the Floor 5
+//!   the App Store (`upgrades.png`), sectors 2–4 (`sector-N.png`) and the Floor 5
 //!   boss arena for `boss.png` (shielded Carrier Daemon + 2 Shield Pylons, a
 //!   Phase Stalker and a Relay Sniper, Signal-Mortar in hand, boss plate +
-//!   held uplink + alert banner all live) and exits. Used for headless
+//!   held uplink), then releases AI for the first volley (`windup.png`). Used for headless
 //!   visual checks (xvfb). The player is invulnerable during the tour.
 //! - `SEGNALE_BOT_TEST=<dir>`: autonomous playtest bot (see `playtest_bot.rs`):
 //!   plays menu -> Floor 1 -> SOS -> App Store -> Floor 2 through virtual input,
@@ -197,6 +198,22 @@ impl Plugin for DevPlugin {
                 .add_systems(Update, touch_shots_force.after(GameSet::Signal).before(GameSet::Ui));
             return;
         }
+        if let Ok(dir) = std::env::var("SEGNALE_TURNTABLE_FRAMES") {
+            let showcase = meta_showcase_profile();
+            match app.world_mut().get_resource_mut::<ProfileStore>() {
+                Some(mut store) => {
+                    store.path = None;
+                    store.profile = showcase;
+                }
+                None => {
+                    app.insert_resource(ProfileStore::in_memory(showcase));
+                }
+            }
+            let total = std::env::var("SEGNALE_TURNTABLE_COUNT").ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(72).clamp(8, 360);
+            app.insert_resource(TurntableFrames { dir, frame: 0, total, settle: 0, entered: false })
+                .add_systems(Update, turntable_frames_tour);
+            return;
+        }
         if let Ok(dir) = std::env::var("SEGNALE_COMPENDIUM_SHOTS") {
             let showcase = meta_showcase_profile();
             match app.world_mut().get_resource_mut::<ProfileStore>() {
@@ -239,12 +256,14 @@ impl Plugin for DevPlugin {
             app.insert_resource(MetaShots { dir, stage: 0, timer: 0.0 }).add_systems(Update, meta_shots_tour.after(GameSet::Ui));
             return;
         }
-        let shots = std::env::var("SEGNALE_SHOTS").ok();
+        let shield = std::env::var("SEGNALE_SHIELD_SHOTS").ok();
+        let stage = if shield.is_some() { 20 } else { 0 };
+        let shots = shield.or_else(|| std::env::var("SEGNALE_SHOTS").ok());
         let autostart = shots.is_some() || std::env::var("SEGNALE_AUTOSTART").is_ok_and(|v| v == "1");
         if !autostart {
             return;
         }
-        app.insert_resource(DevConfig { autostart, shots, timer: 0.0, stage: 0 })
+        app.insert_resource(DevConfig { autostart, shots, timer: 0.0, stage })
             .add_systems(Update, autostart_run.run_if(in_state(AppState::MainMenu)))
             .add_systems(Update, screenshot_tour.after(GameSet::Ui).run_if(in_state(AppState::Playing)))
             .add_systems(Update, screenshot_store.run_if(in_state(AppState::UpgradeSelect)));
@@ -259,6 +278,9 @@ fn autostart_run(
 ) {
     if cfg.autostart {
         crate::state::start_run(&mut run, &mut mods, &mut next, 1234);
+        if cfg.stage == 20 {
+            run.floor = FINAL_FLOOR;
+        }
     }
 }
 
@@ -273,6 +295,9 @@ fn screenshot_tour(
     (ea, mut apps, mut feed): (Res<EnemyAssets>, ResMut<PhoneApps>, ResMut<HudFeed>),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bosses: Query<(Entity, &mut Enemy, &mut BossState)>,
+    fx: Res<crate::fx::FxAssets>,
+    mut jammers: Query<(&mut crate::level::DemonJammer, &Transform), Without<Player>>,
+    mut pylons: Query<(&mut BossPylon, &Transform), Without<Player>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
@@ -306,6 +331,12 @@ fn screenshot_tour(
     match (cfg.stage, cfg.timer) {
         (0, t) if t > 4.0 => {
             shot(&mut commands, "spawn.png");
+            commands.insert_resource(DevFreezeAi);
+            apps.force_ping = true;
+            cfg.stage = 90;
+        }
+        (90, t) if t > 4.65 => {
+            shot(&mut commands, "trace.png");
             cfg.stage = 1;
         }
         (1, t) if t > 5.0 => {
@@ -357,10 +388,18 @@ fn screenshot_tour(
         }
         (4, t) if t > 12.0 => {
             shot(&mut commands, "jammer.png");
+            cfg.stage = 91;
+        }
+        (91, t) if t > 12.5 => {
+            for (mut jammer, tf) in &mut jammers {
+                if grid.world_to_cell(tf.translation) == grid.jammers[0] {
+                    crate::weapons::damage_jammer(&mut jammer, 1000.0);
+                }
+            }
             cfg.stage = 5;
         }
         (5, t) if t > 13.0 => {
-            let ring_cell = [IVec2::new(0, 2), IVec2::new(2, 0), IVec2::new(0, -2), IVec2::new(-2, 0)]
+            let ring_cell = [IVec2::new(-1, 1), IVec2::new(2, 0), IVec2::new(0, -2), IVec2::new(-2, 0)]
                 .into_iter()
                 .map(|o| grid.tower + o)
                 .find(|c| !grid.cell(*c).is_wall())
@@ -380,6 +419,23 @@ fn screenshot_tour(
         }
         (6, t) if t > 16.5 => {
             shot(&mut commands, "uplink.png");
+            cfg.stage = 92;
+        }
+        (92, t) if t > 16.9 => {
+            // Exercise the real Backfeed cast with a small incoming volley.
+            let start = grid.cell_center(grid.rooms[0].min);
+            place_at(start, start + Vec3::Z * 9.0 + Vec3::Y * 1.5);
+            for x in [-1.0, 0.25, 1.5] {
+                crate::enemies::spawn_enemy_projectile(
+                    &mut commands, &fx, start + Vec3::new(x, 1.5, 6.0), -Vec3::Z * 4.0, 8.0, 0.22, crate::fx::BurstColor::Fire,
+                );
+            }
+            apps.force_ping = true;
+            cfg.stage = 93;
+        }
+        (93, _) => {
+            shot(&mut commands, "backfeed.png");
+            apps.ping_cooldown = 0.0;
             cfg.stage = 7;
         }
         (7, t) if t > 17.5 => {
@@ -429,6 +485,14 @@ fn screenshot_tour(
             complete_floor(&mut run, &mut next);
             cfg.stage = 12;
         }
+        (13, t) if t > 3.0 && grid.floor == run.floor => {
+            shot(&mut commands, &format!("sector-{}.png", grid.floor));
+            cfg.stage = 14;
+        }
+        (14, t) if t > 4.0 => {
+            complete_floor(&mut run, &mut next);
+            cfg.stage = 12;
+        }
         // ---- Floor 5 boss arena (entered from `screenshot_store`) ----
         (20, t) if t > 2.5 && grid.floor == FINAL_FLOOR => {
             // Stand on the Signal Ring's west lane looking north across the
@@ -471,7 +535,7 @@ fn screenshot_tour(
                 for (dist, lat) in [(5.0, -4.4), (9.8, 5.2)] {
                     spawn_pylon(&mut commands, &ea, boss_arena_point(&grid, dist, lat), be, grid.floor);
                 }
-                feed.alert("SIGNAL SHIELD UP - DESTROY THE 2 PYLONS!", Color::srgb(0.55, 0.65, 1.0), 6.0);
+                feed.alert("SIGNAL SHIELD UP", Color::srgb(0.55, 0.65, 1.0), 1.4);
             }
             cfg.stage = 22;
         }
@@ -479,9 +543,47 @@ fn screenshot_tour(
             shot(&mut commands, "boss.png");
             cfg.stage = 23;
         }
-        (23, t) if t > 6.5 => {
-            exit.write(AppExit::Success);
+        (23, t) if t > 5.5 => {
+            place_at(boss_arena_point(&grid, 1.1, -3.2), boss_arena_point(&grid, 5.0, -3.6).with_y(1.55));
             cfg.stage = 24;
+        }
+        (24, t) if t > 6.5 => {
+            shot(&mut commands, "pylon.png");
+            cfg.stage = 25;
+        }
+        (25, t) if t > 7.0 => {
+            place_at(boss_arena_point(&grid, 0.0, 0.0), boss_arena_point(&grid, 14.0, 1.0).with_y(3.2));
+            cfg.stage = 26;
+        }
+        (26, t) if t > 8.0 => {
+            commands.remove_resource::<DevFreezeAi>();
+            if let Ok((_, mut e, mut st)) = bosses.single_mut() {
+                e.alerted = true;
+                st.attack_timer = 0.0;
+            }
+            cfg.stage = 27;
+        }
+        (27, t) if t > 12.0 || bosses.single().is_ok_and(|(_, _, st)| (0.01..0.2).contains(&st.telegraph)) => {
+            shot(&mut commands, "windup.png");
+            cfg.timer = 0.0;
+            cfg.stage = 28;
+        }
+        (28, t) if t > 1.5 || (t > 0.5 && bosses.single().is_ok_and(|(_, _, st)| st.telegraph <= 0.0)) => {
+            commands.insert_resource(DevFreezeAi);
+            place_at(boss_arena_point(&grid, 1.1, -3.2), boss_arena_point(&grid, 8.0, -2.0).with_y(2.0));
+            if let Some((mut py, _)) = pylons.iter_mut().max_by(|a, b| a.1.translation.x.total_cmp(&b.1.translation.x)) {
+                let hp = py.hp;
+                crate::boss::damage_pylon(&mut py, hp);
+            }
+            cfg.stage = 29;
+        }
+        (29, t) if t > 2.0 => {
+            shot(&mut commands, "last-pylon.png");
+            cfg.stage = 30;
+        }
+        (30, t) if t > 3.0 => {
+            exit.write(AppExit::Success);
+            cfg.stage = 31;
         }
         _ => {}
     }
@@ -495,14 +597,13 @@ fn boss_arena_point(grid: &LevelGrid, dist: f32, lat: f32) -> Vec3 {
     p
 }
 
-/// Capture the App Store screen, then jump to the Floor 5 boss arena
-/// (`screenshot_tour` stages 20+ take `boss.png` and exit).
+/// Capture the first store, then continue the sector tour through the Carrier.
 fn screenshot_store(
     mut commands: Commands,
     time: Res<Time>,
     mut cfg: ResMut<DevConfig>,
     mut t: Local<f32>,
-    mut run: ResMut<RunStats>,
+    run: Res<RunStats>,
     mut next: ResMut<NextState<AppState>>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
@@ -514,8 +615,7 @@ fn screenshot_store(
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
     if *t > 3.0 && cfg.stage < 20 {
-        run.floor = FINAL_FLOOR;
-        cfg.stage = 20;
+        cfg.stage = if run.floor == FINAL_FLOOR { 20 } else { 13 };
         cfg.timer = 0.0;
         next.set(AppState::Playing);
     }
@@ -1439,6 +1539,95 @@ fn pose_shots_tour(
     }
     if cfg.timer > 1.5 {
         exit.write(AppExit::Success);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SEGNALE_TURNTABLE_FRAMES — 360° Bestiary turntable sequence for video export
+// ---------------------------------------------------------------------------
+
+#[derive(Resource)]
+struct TurntableFrames {
+    dir: String,
+    frame: u32,
+    total: u32,
+    settle: u32,
+    entered: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn turntable_frames_tour(
+    mut commands: Commands,
+    mut cfg: ResMut<TurntableFrames>,
+    state: Res<State<AppState>>,
+    mut comp: ResMut<crate::compendium::CompendiumState>,
+    mut next: ResMut<NextState<AppState>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::compendium::ExhibitId;
+    if *state.get() != AppState::Compendium {
+        if !cfg.entered && *state.get() == AppState::MainMenu {
+            comp.select(ExhibitId::HellBaron);
+            comp.yaw = 0.0;
+            next.set(AppState::Compendium);
+            cfg.entered = true;
+            cfg.settle = 0;
+        }
+        return;
+    }
+    if comp.current() != ExhibitId::HellBaron {
+        comp.select(ExhibitId::HellBaron);
+    }
+    if cfg.frame >= cfg.total {
+        cfg.settle += 1;
+        if cfg.settle > 6 {
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
+    let frac = cfg.frame as f32 / cfg.total as f32;
+    let animate = std::env::var("SEGNALE_TURNTABLE_ANIMATE").is_ok_and(|v| v == "1");
+    let yaw = if animate {
+        // Choreographed 5-second showcase:
+        // 0..36%: slow front 3/4 sweep (idle breathing + pec flex + jaw snarl)
+        // 36..64%: hold front 3/4 (roar wind-up with gaping mouth + arms raised -> hellfire slam)
+        // 64..100%: full spin showing side & back (walking stride + glowing molten spine)
+        if frac < 0.36 {
+            let u = frac / 0.36;
+            -0.30 + 0.80 * u
+        } else if frac < 0.64 {
+            let u = (frac - 0.36) / 0.28;
+            0.50 - 0.35 * u
+        } else {
+            let u = (frac - 0.64) / 0.36;
+            0.15 + (std::f32::consts::TAU - 0.45) * u
+        }
+    } else {
+        frac * std::f32::consts::TAU
+    };
+    comp.yaw = yaw;
+    if animate {
+        let sim_t = cfg.frame as f32 / 24.0;
+        let mut input = crate::enemies::EnemyAnimInput { time: sim_t, ..default() };
+        if (0.36..0.54).contains(&frac) {
+            input.windup = ((frac - 0.36) / 0.18).clamp(0.0, 1.0);
+        } else if (0.54..0.64).contains(&frac) {
+            input.attack_anim = (1.0 - (frac - 0.54) / 0.10).clamp(0.0, 1.0);
+        } else if frac >= 0.64 {
+            let u = (frac - 0.64) / 0.36;
+            input.speed_ratio = (u * 4.0).min(1.0);
+            input.stride_phase = u * std::f32::consts::TAU * 2.5;
+        }
+        commands.insert_resource(crate::compendium::ExhibitPoseOverride(input));
+    }
+    cfg.settle += 1;
+    // Let the turntable render the updated yaw before capturing (extra settle on frame 0).
+    let wait = if cfg.frame == 0 { 8 } else { 3 };
+    if cfg.settle >= wait {
+        let name = format!("frame_{:03}.png", cfg.frame);
+        meta_shot(&mut commands, &cfg.dir, &name);
+        cfg.frame += 1;
+        cfg.settle = 0;
     }
 }
 

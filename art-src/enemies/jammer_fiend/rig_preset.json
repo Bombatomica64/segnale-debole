@@ -1,0 +1,24 @@
+{
+  "slug": "jammer_fiend",
+  "rig_type": "humanoid14",
+  "y_origin": "min",
+  "ref_height": 2.45,
+  "sigma": 0.13,
+  "smooth_radius": 0.06,
+  "bones": [
+    {"name": "Pelvis", "parent": -1, "bind_pos": [0.00, 1.15, 0.02], "seg_end": [0.00, 1.36, 0.02], "side": 0, "seed_box": {"x": [-0.36, 0.36], "y": [1.00, 1.38]}, "seed_radius": 0.22},
+    {"name": "Spine", "parent": 0, "bind_pos": [0.00, 1.50, 0.03], "seg_end": [0.00, 1.94, 0.03], "side": 0, "seed_box": {"x": [-0.38, 0.38], "y": [1.38, 1.98]}, "seed_radius": 0.24},
+    {"name": "Head", "parent": 1, "bind_pos": [0.00, 2.02, -0.05], "seg_end": [0.00, 2.40, -0.06], "side": 0, "seed_box": {"x": [-0.35, 0.35], "y": [1.98, 2.55]}, "seed_radius": 0.24},
+    {"name": "Jaw", "parent": 2, "bind_pos": [0.00, 2.11, -0.10], "seg_end": [0.00, 2.00, -0.26], "side": 0, "mask_bone": true, "mask_gate_bones": [2, 1], "jaw_mask": {"y_lo": [1.94, 2.01], "y_hi": [2.09, 2.15], "x_abs": [0.09, 0.18], "z_front": [-0.24, -0.08]}},
+    {"name": "ArmL", "parent": 1, "bind_pos": [-0.42, 1.84, 0.02], "seg_end": [-0.62, 1.44, 0.04], "side": -1, "seed_box": {"x": [-1.20, -0.36], "y": [1.44, 2.16]}, "seed_radius": 0.20, "rigid_cap_box": {"x": [-1.10, -0.38], "y": [1.74, 2.18]}},
+    {"name": "ForearmL", "parent": 4, "bind_pos": [-0.62, 1.44, 0.04], "seg_end": [-0.76, 0.94, -0.04], "side": -1, "seed_box": {"x": [-1.30, -0.50], "y": [0.76, 1.46]}, "seed_radius": 0.20},
+    {"name": "ArmR", "parent": 1, "bind_pos": [0.42, 1.84, 0.02], "seg_end": [0.62, 1.44, 0.04], "side": 1, "seed_box": {"x": [0.36, 1.20], "y": [1.44, 2.16]}, "seed_radius": 0.20, "rigid_cap_box": {"x": [0.38, 1.10], "y": [1.74, 2.18]}},
+    {"name": "ForearmR", "parent": 6, "bind_pos": [0.62, 1.44, 0.04], "seg_end": [0.76, 0.94, -0.04], "side": 1, "seed_box": {"x": [0.50, 1.30], "y": [0.76, 1.46]}, "seed_radius": 0.20},
+    {"name": "ThighL", "parent": 0, "bind_pos": [-0.24, 0.98, -0.02], "seg_end": [-0.26, 0.60, -0.06], "side": -1, "seed_box": {"x": [-0.52, -0.03], "y": [0.60, 1.04]}, "seed_radius": 0.20},
+    {"name": "ShinL", "parent": 8, "bind_pos": [-0.26, 0.60, -0.06], "seg_end": [-0.28, 0.02, -0.02], "side": -1, "seed_box": {"x": [-0.54, -0.03], "y": [-0.05, 0.62]}, "seed_radius": 0.20},
+    {"name": "ThighR", "parent": 0, "bind_pos": [0.24, 0.98, -0.02], "seg_end": [0.26, 0.60, -0.06], "side": 1, "seed_box": {"x": [0.03, 0.52], "y": [0.60, 1.04]}, "seed_radius": 0.20},
+    {"name": "ShinR", "parent": 10, "bind_pos": [0.26, 0.60, -0.06], "seg_end": [0.28, 0.02, -0.02], "side": 1, "seed_box": {"x": [0.03, 0.54], "y": [-0.05, 0.62]}, "seed_radius": 0.20},
+    {"name": "ChestL", "parent": 1, "bind_pos": [-0.18, 1.72, -0.14], "seg_end": [-0.24, 1.70, -0.26], "side": -1, "seed_box": {"x": [-0.36, -0.03], "y": [1.56, 1.88], "z": [-0.70, -0.08]}, "seed_radius": 0.22},
+    {"name": "ChestR", "parent": 1, "bind_pos": [0.18, 1.72, -0.14], "seg_end": [0.24, 1.70, -0.26], "side": 1, "seed_box": {"x": [0.03, 0.36], "y": [1.56, 1.88], "z": [-0.70, -0.08]}, "seed_radius": 0.22}
+  ]
+}

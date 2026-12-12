@@ -652,6 +652,48 @@ impl TouchMode {
     }
 }
 
+/// Texture resolution tier for sculpted enemies and weapons (`Settings -> Graphics`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextureQuality {
+    /// 256 px cap on enemies, 512 px on weapons (retro crisp / low VRAM).
+    Low,
+    /// 512 px on large enemies / 256 px on smaller enemies, 1024 px on weapons.
+    Medium,
+    /// Full resolution (512 px enemies, up to 2048 px weapons).
+    #[default]
+    High,
+}
+
+impl TextureQuality {
+    pub const ALL: [TextureQuality; 3] = [TextureQuality::Low, TextureQuality::Medium, TextureQuality::High];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TextureQuality::Low => "LOW",
+            TextureQuality::Medium => "MEDIUM",
+            TextureQuality::High => "HIGH",
+        }
+    }
+
+    /// Maximum square texture edge (px) for a sculpted enemy albedo map.
+    pub fn enemy_max_dim(self, large_enemy: bool) -> u32 {
+        match self {
+            TextureQuality::Low => 256,
+            TextureQuality::Medium => if large_enemy { 512 } else { 256 },
+            TextureQuality::High => 512,
+        }
+    }
+
+    /// Maximum square texture edge (px) for a sculpted weapon viewmodel albedo.
+    pub fn weapon_max_dim(self) -> u32 {
+        match self {
+            TextureQuality::Low => 512,
+            TextureQuality::Medium => 1024,
+            TextureQuality::High => 2048,
+        }
+    }
+}
+
 /// Serde default of [`UserSettings::touch_sensitivity`].
 fn default_touch_sensitivity() -> f32 {
     1.0
@@ -722,6 +764,9 @@ pub struct UserSettings {
     /// builds); off = real-time lamps without shadows.
     #[serde(default = "default_true")]
     pub baked_lighting: bool,
+    /// Sculpted enemy & weapon texture resolution tier (applied live from mipmaps).
+    #[serde(default)]
+    pub texture_quality: TextureQuality,
 }
 
 impl Default for UserSettings {
@@ -749,6 +794,7 @@ impl Default for UserSettings {
             touch_auto_bhop: default_true(),
             touch_auto_fire: false,
             baked_lighting: default_true(),
+            texture_quality: TextureQuality::High,
         }
     }
 }

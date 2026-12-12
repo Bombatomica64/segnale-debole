@@ -2340,8 +2340,8 @@ fn perf_multi_floor_budgets_and_tick_timing() {
         let floor = g.floor;
         godmode(&mut app);
         step(&mut app, 3);
-        // Assets<Mesh>: everything but this floor's own meshes is constant.
-        let per_floor = count::<LevelBatch>(&mut app) + count::<DemonJammer>(&mut app) + count::<SignalRingFx>(&mut app);
+        // Only level batches and the contour ring vary. Jammers share their startup mesh.
+        let per_floor = count::<LevelBatch>(&mut app) + count::<SignalRingFx>(&mut app);
         let fixed = mesh_count(&app) - per_floor;
         match static_meshes {
             None => static_meshes = Some(fixed),
@@ -2415,7 +2415,7 @@ fn perf_multi_floor_budgets_and_tick_timing() {
     tap(&mut app, KeyCode::Enter);
     step(&mut app, 6);
     assert_eq!(app_state(&app), AppState::Playing);
-    let per_floor_run2 = count::<LevelBatch>(&mut app) + count::<DemonJammer>(&mut app) + count::<SignalRingFx>(&mut app);
+    let per_floor_run2 = count::<LevelBatch>(&mut app) + count::<SignalRingFx>(&mut app);
     let fixed_run2 = mesh_count(&app) - per_floor_run2;
     assert_eq!(material_count(&app), mats0, "second run leaked StandardMaterials across MainMenu reset");
     assert_eq!(fixed_run2, static_meshes.unwrap(), "second run leaked Assets<Mesh> across MainMenu reset");
@@ -3105,7 +3105,8 @@ fn endless_overdrive_continues_past_victory_and_records_once() {
             let texts = ui_texts(&mut app);
             assert!(texts.iter().any(|t| t == "THE CARRIER DAEMON"), "boss plate header");
             assert!(texts.iter().any(|t| t == "PHASE I"), "boss phase tag");
-            assert!(texts.iter().any(|t| t == "CARRIER DAEMON ALIVE - EXTRACTION LOCKED"), "hold status: {texts:?}");
+            assert!(texts.iter().any(|t| t == "KILL THE CARRIER TO EXTRACT"));
+            assert!(texts.iter().any(|t| t == "SOS HELD  /  99%"), "hold status: {texts:?}");
             assert!(texts.iter().any(|t| t == "UPLINK HELD AT 99% // KILL THE CARRIER DAEMON TO EXTRACT"), "hold banner: {texts:?}");
         }
         fast_clear_floor(&mut app);
@@ -3617,7 +3618,7 @@ fn architecture_batches_are_static_rt_ready_and_hazards_flow() {
     for _ in 0..3 {
         let g = grid(&app);
         let theme = app.world().resource::<GameAssets>().theme_for_floor(g.floor).clone();
-        // Heavy static batches (trim, walls) split into 24 m spatial chunks for
+        // Heavy static batches (trim, walls) split into 32 m spatial chunks for
         // frustum culling while small batches (accent, floors, lamps) stay one
         // entity each (never per-prop entities).
         let mut q = app.world_mut().query_filtered::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>), With<LevelBatch>>();
@@ -4302,7 +4303,7 @@ fn deploy_cold_open_fatalities_and_boss_call_declined() {
     // Deploy cold open: SEARCHING... flash + sector subtitle.
     let n = app.world().resource::<PhoneNotifState>().clone();
     assert_eq!(n.banner(), Some((NotifKind::Searching, SEARCHING_TEXT)));
-    assert!(app.world().resource::<HudFeed>().toasts.iter().any(|t| t.text == "SECTOR 01 // BASEMENT GARAGE"));
+    assert!(app.world().resource::<HudFeed>().toasts.iter().any(|t| t.text == "SECTOR 01 // RUST BUNKER"));
     // Pause / resume never replays it.
     tap(&mut app, KeyCode::Escape);
     tap(&mut app, KeyCode::Escape);
@@ -4418,4 +4419,85 @@ fn fatality_and_camera_punch_reset_across_new_runs_but_preserve_pause_and_floors
     assert_eq!(app_state(&app), AppState::Playing);
     assert_eq!(*app.world().resource::<FatalityState>(), FatalityState::default(), "restart resets fatality state");
     assert_eq!(app.world().resource::<CameraPunch>().strength, 0.0, "restart clears camera punch");
+}
+
+#[test]
+fn offline_trace_is_short_lived_and_never_grants_sonar() {
+    let mut app = build_headless_test_app();
+    begin_run(&mut app, 1234);
+    godmode(&mut app);
+    despawn_all_enemies(&mut app);
+    assert_eq!(signal(&app).bars, 0);
+    bot(&mut app).ping = true;
+    step(&mut app, 2);
+    assert_eq!(count::<RouteBreadcrumb>(&mut app), segnale_debole::apps::TRACE_STEPS);
+    assert_eq!(app.world().resource::<PhoneApps>().ping_active_timer, 0.0);
+    assert_eq!(signal(&app).bars, 0);
+    bot(&mut app).ping = true;
+    step(&mut app, 1);
+    assert_eq!(count::<RouteBreadcrumb>(&mut app), segnale_debole::apps::TRACE_STEPS);
+    step(&mut app, 3 * FPS);
+    assert_eq!(count::<RouteBreadcrumb>(&mut app), 0);
+    assert_eq!(app.world().resource::<PhoneApps>().ping_cooldown, 0.0);
+}
+
+#[test]
+fn backfeed_spends_one_cell_only_on_a_real_sos_intercept() {
+    let mut app = build_headless_test_app();
+    begin_run(&mut app, 1234);
+    godmode(&mut app);
+    despawn_all_enemies(&mut app);
+    let g = grid(&app);
+    let jammer = jammer_at(&mut app, g.jammers[0]).unwrap();
+    app.world_mut().get_mut::<DemonJammer>(jammer).unwrap().hp = 0.0;
+    step(&mut app, 2);
+    assert_eq!(app.world().resource::<PhoneApps>().backfeed, 1);
+    trigger_uplink(&mut app);
+    bot(&mut app).ping = true;
+    step(&mut app, 1);
+    assert_eq!(app.world().resource::<PhoneApps>().backfeed, 1);
+    let feet = player_feet(&mut app);
+    let side = (feet - g.tower_world()).with_y(0.0).normalize().cross(Vec3::Y);
+    with_player(&mut app, |p| p.armor = 0.0);
+    app.world_mut().run_system_once(move |mut commands: Commands, fx: Res<FxAssets>| {
+        for i in 0..7 {
+            let at = feet + Vec3::Y + side * if i == 6 { 14.0 } else { 2.0 };
+            spawn_enemy_projectile(&mut commands, &fx, at, Vec3::ZERO, 10.0, 0.2, BurstColor::Fire);
+        }
+    }).unwrap();
+    app.world_mut().resource_mut::<PhoneApps>().ping_cooldown = 0.0;
+    bot(&mut app).ping = true;
+    step(&mut app, 1);
+    assert_eq!(app.world().resource::<PhoneApps>().backfeed, 0);
+    assert_eq!(player(&mut app).armor, 25.0);
+    assert_eq!(count::<EnemyProjectile>(&mut app), 1);
+}
+
+#[test]
+fn carrier_barrage_commits_before_the_player_sidesteps() {
+    let mut app = build_headless_test_app();
+    begin_run(&mut app, 99);
+    godmode(&mut app);
+    let at = open_arena(&mut app);
+    let boss = spawn_demon(&mut app, EnemyKind::CarrierDaemon, at - Vec3::Z * 16.0);
+    app.world_mut().get_mut::<Enemy>(boss).unwrap().alerted = true;
+    app.world_mut().get_mut::<BossState>(boss).unwrap().attack_timer = 0.0;
+    step(&mut app, 1);
+    let st = app.world().get::<BossState>(boss).unwrap();
+    assert!(st.telegraph > 0.0);
+    assert!(st.aim.distance(at + Vec3::Y * 1.1) < 0.05);
+    let origin = app.world().get::<Transform>(boss).unwrap().translation;
+    teleport(&mut app, at + Vec3::X * 9.0, origin);
+    for _ in 0..FPS {
+        step(&mut app, 1);
+        if count::<EnemyProjectile>(&mut app) > 0 {
+            break;
+        }
+        assert_eq!(app.world().get::<Transform>(boss).unwrap().translation, origin);
+    }
+    let mut q = app.world_mut().query::<&EnemyProjectile>();
+    let lanes: Vec<_> = q.iter(app.world()).map(|p| p.vel.normalize()).collect();
+    assert_eq!(lanes.len(), 5);
+    let middle = lanes.iter().copied().sum::<Vec3>().normalize();
+    assert!(middle.x.abs() < 0.02 && middle.z > 0.95, "fan followed the dodge: {middle}");
 }

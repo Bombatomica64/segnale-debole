@@ -1184,6 +1184,7 @@ fn spawn_viewmodels(
     loadout: Option<Res<RunLoadout>>,
     render_msaa: Option<Res<crate::perf::RenderMsaa>>,
     raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
+    weapon_meshes: Option<Res<crate::weapon_meshes::SculptedWeaponAssets>>,
 ) {
     let Ok((cam, proj)) = cams.single() else { return };
     let msaa = render_msaa.map(|m| m.0).unwrap_or(Msaa::Sample2);
@@ -1281,7 +1282,7 @@ fn spawn_viewmodels(
     // RIGHT HAND: SCULPTED WEAPON VIEWMODELS
     // =========================================================================
     let wroot = commands.spawn((ChildOf(cam), WeaponViewmodel, Transform::from_translation(WEAPON_REST), Visibility::default())).id();
-    spawn_gun_models(&mut commands, wroot, &kit, &src, &mut vb, true);
+    spawn_gun_models(&mut commands, wroot, &kit, &src, &mut vb, true, weapon_meshes.as_deref());
     let rx = Quat::from_rotation_x(FRAC_PI_2);
     let rz = Quat::from_rotation_z(FRAC_PI_2);
     let id = Quat::IDENTITY;
@@ -1347,9 +1348,14 @@ fn spawn_viewmodels(
     }
     // Curled thumb gripping the lower-left armor bumper cleanly clear of the OLED screen!
     vb.part(proot, &src.cap, &glove, Vec3::new(-0.080, -0.098, 0.011), Vec3::new(0.018, 0.030, 0.018), Quat::from_rotation_z(-0.42));
-    // Left armored forearm descending into bottom-left corner.
-    vb.part(proot, &src.cap, &glove, Vec3::new(-0.045, -0.20, -0.065), Vec3::new(0.082, 0.11, 0.072), Quat::from_rotation_x(0.45) * Quat::from_rotation_z(-0.22));
-    vb.part(proot, &src.cyl, &glove_plate, Vec3::new(-0.036, -0.165, -0.05), Vec3::new(0.048, 0.034, 0.048), Quat::from_rotation_x(0.45) * Quat::from_rotation_z(-0.22));
+    // Taper back toward the camera so the cuff stays connected during a cast.
+    let wrist = Vec3::new(-0.027, -0.137, -0.031);
+    let axis = Vec3::new(-0.115, -0.157, 0.118);
+    let orient = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
+    let sleeve = sculpt::tapered_prism(12, 0.039, 0.064, axis.length(), true);
+    vb.part(proot, &sleeve, &glove, wrist + axis * 0.5, Vec3::ONE, orient);
+    vb.part(proot, &src.cyl, &glove_plate, wrist + axis * 0.12, Vec3::new(0.048, 0.031, 0.048), orient);
+    vb.part(proot, &src.cyl, &brushed, wrist + axis * 0.21, Vec3::new(0.047, 0.006, 0.047), orient);
     for (parent, mesh, mat) in vb.finish(&mut meshes) {
         commands.spawn(vm_part(parent, &mesh, &mat, Vec3::ZERO, Vec3::ONE, Quat::IDENTITY));
     }
@@ -1497,7 +1503,15 @@ fn vm_kit(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, i
 /// `wroot`, batching rigid parts into `vb`. Returns the [`GunModel`] pivots; only the
 /// Shotgun starts visible. `hands` adds the armored marine glove gripping each gun
 /// (the first-person viewmodel); the Armory showcase leaves it out.
-fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &VmSourceMeshes, vb: &mut ParentedBatches, hands: bool) -> [Entity; 3] {
+fn spawn_gun_models(
+    commands: &mut Commands,
+    wroot: Entity,
+    kit: &VmKit,
+    src: &VmSourceMeshes,
+    vb: &mut ParentedBatches,
+    hands: bool,
+    weapon_meshes: Option<&crate::weapon_meshes::SculptedWeaponAssets>,
+) -> [Entity; 3] {
     let VmKit { coil_ring, steel, brushed, dark_steel, heat_blued, shell_red, grip, glove, glove_plate, bolt_silver, gm_steel, gm_titanium, gm_dark, wood, hazard, rk_hazard, sg_top, sg_oxide, pl_slate, pl_titanium, pl_edge, brass, copper, sight_green, sight_red, vent_amber, flash_core, flash_fire, flash_cyan, flash_cyan_halo, flash_amber_halo, coil, plasma_core, warhead_glow, bore_glow, .. } = kit.clone();
     let rx = Quat::from_rotation_x(FRAC_PI_2);
     let rz = Quat::from_rotation_z(FRAC_PI_2);
@@ -1518,8 +1532,33 @@ fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &V
     let guard_scale = Vec3::new(1.0, 1.0, 1.5);
     let arm_rot = Quat::from_rotation_x(1.15) * Quat::from_rotation_z(-0.2);
 
+    // One connected glove and sleeve for the compact Starglade poses.
+    let suited_arm = |vb: &mut ParentedBatches, parent, palm: Vec3| {
+        let wrist = palm + Vec3::new(0.035, -0.035, 0.08);
+        let axis = Vec3::new(0.105, -0.09, 0.17);
+        let angle = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
+        vb.part(parent, &src.cap, &glove, palm, Vec3::new(0.087, 0.076, 0.108), Quat::from_rotation_x(-0.4));
+        for i in 0..3 {
+            let at = palm + Vec3::new(-0.027, 0.026 - i as f32 * 0.018, -0.014);
+            vb.part(parent, &src.cap, &glove_plate, at, Vec3::new(0.029, 0.02, 0.064), rz);
+        }
+        let sleeve = sculpt::tapered_prism(12, 0.042, 0.064, axis.length(), true);
+        vb.part(parent, &sleeve, &glove, wrist + axis * 0.5, one, angle);
+        vb.part(parent, &src.cap, &glove, palm.lerp(wrist, 0.6), Vec3::new(0.091, 0.086, 0.096), angle);
+        vb.part(parent, &wrist_cuff, &glove_plate, wrist, one, angle);
+        vb.part(parent, &sculpt::armored_ring(0.048, 0.003, 0.004, 12, true), &copper, wrist + axis * 0.12, one, angle);
+    };
+
     // ---- Weapon 1: Mars Combat Pump Shotgun ----
     let sg = commands.spawn((ChildOf(wroot), GunModel(Weapon::Shotgun), Transform::default(), Visibility::default())).id();
+    if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Shotgun)) {
+        // Compact viewmodel framing (leaves plenty of clear sightline while keeping full silhouette).
+        let (off, sc) = if hands { (Vec3::new(0.035, -0.035, -0.05), Vec3::splat(0.74)) } else { (Vec3::ZERO, Vec3::splat(0.92)) };
+        commands.spawn(vm_part(sg, &wm.mesh, &wm.material, off, sc, id));
+        if hands {
+            suited_arm(vb, sg, Vec3::new(0.038, -0.087, 0.027));
+        }
+    } else {
     // Chamfered heavy receiver + sloped dust-cover shroud + beveled trigger housing.
     // Black-oxide receiver sides vs light brushed-gunmetal top planes: the value split
     // keeps the beveled form readable against dark walls.
@@ -1653,6 +1692,7 @@ fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &V
         vb.part(bolt, &src.cube, &dark_steel, Vec3::new(0.0032, 0.0, 0.016 + k as f32 * 0.0055), Vec3::new(0.0015, 0.02, 0.002), id);
     }
     vb.part(bolt, &sculpt::beveled_box(Vec3::new(0.004, 0.008, 0.008), 0.001), &steel, Vec3::new(0.0035, 0.0, -0.026), one, id);
+    }
     // Doom-style volumetric muzzle blast: incandescent yellow-white core, a forward
     // muzzle cone and asymmetric jagged orange-amber flame tongues of uneven length and
     // splay (rolled + scaled per shot, so no two flashes match).
@@ -1684,6 +1724,13 @@ fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &V
 
     // ---- Weapon 2: UAC Plasma Repeater (twin-rail sci-fi accelerator) ----
     let pl = commands.spawn((ChildOf(wroot), GunModel(Weapon::Plasma), Transform::default(), Visibility::Hidden)).id();
+    if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Plasma)) {
+        let (off, sc) = if hands { (Vec3::new(0.035, -0.030, -0.05), Vec3::splat(0.76)) } else { (Vec3::ZERO, Vec3::splat(0.92)) };
+        commands.spawn(vm_part(pl, &wm.mesh, &wm.material, off, sc, id));
+        if hands {
+            suited_arm(vb, pl, Vec3::new(0.041, -0.086, -0.004));
+        }
+    } else {
     // Chamfered dark-slate lower receiver + swept dark-titanium upper shroud (dark chassis
     // so the electric-cyan plasma is the hottest value on the gun), with bright machined
     // edge strips on the receiver chamfers.
@@ -1791,6 +1838,7 @@ fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &V
         vb.part(slide, &src.cube, &coil, Vec3::new(0.0233 * s, -0.002, -0.02), Vec3::new(0.0015, 0.0035, 0.07), id);
     }
     vb.part(slide, &uv_scaled(sculpt::beveled_box(Vec3::new(0.022, 0.003, 0.018), 0.0008), Vec2::new(1.0, 0.4)), &hazard, Vec3::new(0.0, 0.0085, 0.04), one, id);
+    }
     // Layered plasma muzzle flash (bright core + additive outer halo).
     let pl_flash = commands
         .spawn((ChildOf(pl), MuzzleFlash(Weapon::Plasma), Transform::from_xyz(0.0, 0.0, -0.60), Visibility::Hidden))
@@ -1801,6 +1849,13 @@ fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &V
 
     // ---- Weapon 3: Signal-Mortar (heavy Mars industrial launcher) ----
     let rk = commands.spawn((ChildOf(wroot), GunModel(Weapon::Rocket), Transform::default(), Visibility::Hidden)).id();
+    if let Some(wm) = weapon_meshes.and_then(|a| a.get(Weapon::Rocket)) {
+        let (off, sc) = if hands { (Vec3::new(0.055, -0.055, -0.10), Vec3::splat(0.56)) } else { (Vec3::ZERO, Vec3::splat(0.78)) };
+        commands.spawn(vm_part(rk, &wm.mesh, &wm.material, off, sc, id));
+        if hands {
+            suited_arm(vb, rk, Vec3::new(0.058, -0.11, -0.06));
+        }
+    } else {
     let axis = Vec3::new(0.0, 0.012, 0.0);
     // Faceted octagonal titanium launch tube.
     vb.part(rk, &sculpt::tapered_prism(8, 0.052, 0.050, 0.60, true), &gm_titanium, axis + Vec3::Z * -0.20, one, fwd_flat(8));
@@ -1955,6 +2010,7 @@ fn spawn_gun_models(commands: &mut Commands, wroot: Entity, kit: &VmKit, src: &V
     }
     vb.part(breech, &sculpt::beveled_box(Vec3::new(0.05, 0.03, 0.02), 0.004), &gm_dark, Vec3::new(0.0, 0.004, 0.085), one, id);
     vb.part(breech, &uv_scaled(sculpt::beveled_box(Vec3::new(0.04, 0.004, 0.016), 0.001), Vec2::new(1.0, 0.4)), &rk_hazard, Vec3::new(0.0, 0.021, 0.085), one, id);
+    }
     // Fiery mortar muzzle flash (cone + hot core + additive halo + ring).
     let rk_flash = commands
         .spawn((ChildOf(rk), MuzzleFlash(Weapon::Rocket), Transform::from_xyz(0.0, 0.012, -0.60), Visibility::Hidden))
@@ -1976,11 +2032,12 @@ pub(crate) fn spawn_gun_showcase(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    weapon_meshes: Option<&crate::weapon_meshes::SculptedWeaponAssets>,
 ) -> [Entity; 3] {
     let kit = vm_kit(meshes, materials, images);
     let src = VmSourceMeshes::new();
     let mut vb = ParentedBatches::new();
-    let guns = spawn_gun_models(commands, parent, &kit, &src, &mut vb, false);
+    let guns = spawn_gun_models(commands, parent, &kit, &src, &mut vb, false, weapon_meshes);
     for (p, mesh, mat) in vb.finish(meshes) {
         commands.spawn(vm_part(p, &mesh, &mat, Vec3::ZERO, Vec3::ONE, Quat::IDENTITY));
     }
@@ -3137,6 +3194,7 @@ fn detonate_rocket(
 
 #[allow(clippy::too_many_arguments)]
 fn jammer_deaths(
+    mut apps: ResMut<PhoneApps>,
     mut commands: Commands,
     fx: Res<FxAssets>,
     pickups: Res<PickupAssets>,
@@ -3169,7 +3227,12 @@ fn jammer_deaths(
         run.jammers_destroyed += 1;
         style.push(crate::style::StyleAction::JammerDestroyed);
         sfx.play_at(SfxEvent::JammerDestroyed, base + Vec3::Y * 2.0);
-        feed.toast("JAMMER DESTROYED - SIGNAL BOOSTED", Color::srgb(0.3, 1.0, 0.8));
+        if apps.backfeed < crate::apps::BACKFEED_CAP {
+            apps.backfeed += 1;
+            feed.toast(format!("BACKFEED x{}  /  PING CATCHES SHOTS IN SOS", apps.backfeed), Color::srgb(1.0, 0.78, 0.25));
+        } else {
+            feed.toast("JAMMER DOWN  /  BACKFEED FULL", Color::srgb(0.3, 1.0, 0.8));
+        }
         feed.hit(true);
         if mods.jammer_hijack {
             spawn_hijack_hotspot(&mut commands, &fx, &mut materials, &mut feed, base);
@@ -3327,10 +3390,11 @@ impl Plugin for WeaponsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WeaponState>()
             .init_resource::<ViewmodelFeel>()
+            .init_resource::<crate::weapon_meshes::SculptedWeaponAssets>()
             .add_systems(OnExit(AppState::Playing), cancel_inspect)
             .configure_sets(Update, CombatDamage.in_set(GameSet::Combat))
-            .add_systems(Startup, (create_pickup_assets, create_bolt_assets, create_rocket_assets, create_parry_assets, prewarm_weapon_fades))
-            .add_systems(Update, spawn_viewmodels)
+            .add_systems(Startup, (create_pickup_assets, create_bolt_assets, create_rocket_assets, create_parry_assets, prewarm_weapon_fades, crate::weapon_meshes::load_weapon_assets))
+            .add_systems(Update, (spawn_viewmodels, crate::weapon_meshes::sync_weapon_texture_quality))
             .add_systems(Update, (spawn_floor_pickups, reset_viewmodel_feel).run_if(resource_exists_and_changed::<LevelGrid>).in_set(GameSet::World))
             .add_systems(
                 Update,

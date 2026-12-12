@@ -451,7 +451,7 @@ pub const CONTROLS: [(&str, &[KeyBind]); 4] = [
         "PHONE",
         &[
             (&["V", "MMB"], "phone punch / parry (0 bars)"),
-            (&["RMB"], "ping scan (1+ bar)"),
+            (&["RMB"], "trace / scan (1+ bar)"),
             (&["C"], "camera flash strobe (2+ bars)"),
             (&["Q"], "5G overload EMP (3+ bars)"),
             (&["E"], "SOS uplink at the tower"),
@@ -468,7 +468,7 @@ pub const PAD_CONTROLS: [(&str, &[KeyBind]); 4] = [
         "PHONE",
         &[
             (&["B"], "phone punch / parry (0 bars)"),
-            (&["LT"], "ping scan (1+ bar)"),
+            (&["LT"], "trace / scan (1+ bar)"),
             (&["D-UP"], "camera flash strobe (2+ bars)"),
             (&["RB"], "5G overload EMP (3+ bars)"),
             (&["X"], "SOS uplink at the tower"),
@@ -485,7 +485,7 @@ pub const TOUCH_CONTROLS: [(&str, &[KeyBind]); 4] = [
         "PHONE",
         &[
             (&["PUNCH"], "phone punch / parry (0 bars)"),
-            (&["PING"], "ping scan (1+ bar)"),
+            (&["PING"], "trace / scan (1+ bar)"),
             (&["FLASH"], "camera flash strobe (2+ bars)"),
             (&["5G"], "5G overload EMP (3+ bars)"),
             (&["SOS"], "SOS uplink at the tower"),
@@ -2434,9 +2434,8 @@ pub fn boss_tag_color(hud: &BossHud) -> Color {
     }
 }
 
-/// Top status line while the boss holds the upload (the uplink panel under
-/// it carries [`crate::boss::BOSS_HOLD_TEXT`]).
-pub const BOSS_HOLD_STATUS: &str = "CARRIER DAEMON ALIVE - EXTRACTION LOCKED";
+/// The label below this line gives the current phase objective.
+pub const BOSS_HOLD_STATUS: &str = "SOS HELD  /  99%";
 
 /// Top status line while uploading (boss floors hold at 99%).
 pub fn uplink_status_text(ext: &ExtractionState) -> &'static str {
@@ -3480,7 +3479,11 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
             HudBox::ToastChip(i),
             Node { display: Display::None, column_gap: Val::Px(7.0), ..default() },
             children![
-                (HudText::Toast(i), hud_text("", TOAST_FONT, COLOR_TEXT)),
+                (
+                    HudText::Toast(i), text("", TOAST_FONT, COLOR_TEXT), crate::hud_fx::hud_shadow(TOAST_FONT),
+                    TextLayout::justify(Justify::Right),
+                    Node { max_width: Val::Px(328.0), ..default() },
+                ),
                 (HudBox::ToastPip(i), accent_bar(Node { width: Val::Px(RAIL_WIDTH), ..default() }, Color::NONE)),
             ],
         ));
@@ -4078,6 +4081,7 @@ type LoadoutTags = Option<(String, Option<String>)>;
 
 #[allow(clippy::too_many_arguments)]
 fn update_hud(
+    apps: Res<crate::apps::PhoneApps>,
     signal: Res<SignalState>,
     run: Res<RunStats>,
     time: Res<Time>,
@@ -4147,6 +4151,7 @@ fn update_hud(
                     (true, 0) => write!(b, "CP {}/{}", trial.next_gate.min(crate::trials::TRIAL_CHECKPOINTS), crate::trials::TRIAL_CHECKPOINTS),
                     (true, _) => write!(b, "RESCUES {}", trial.rescues),
                     (false, 0) => write!(b, "KILLS {}", run.kills),
+                    (false, _) if apps.backfeed > 0 => write!(b, "BACKFEED x{}", apps.backfeed),
                     (false, _) => write!(b, "JAMMERS {}", run.jammers_destroyed),
                 };
                 // Only the counter that went up pops: white-hot, red for a pit rescue.
@@ -4164,7 +4169,12 @@ fn update_hud(
             }
             HudText::Status => {
                 let (_, line, c) = status_line(&run, &trial, &ext, &signal);
-                b.push_str(line);
+                if !is_trial && signal.bars == 0 && !signal.near_tower && matches!(*ext, ExtractionState::Searching { .. }) {
+                    let action = mode.pick3("[RMB] PING", "[LT] PING", "TAP [PING]");
+                    let _ = write!(b, "OFFLINE  /  {action}");
+                } else {
+                    b.push_str(line);
+                }
                 // A new line lands with a small pop and a white-hot flash.
                 pose = pop_transform(Vec2::splat(pop_scale(pulse.status, 0.12)), Vec2::ZERO);
                 flash(c, pulse.status)
@@ -4178,6 +4188,11 @@ fn update_hud(
                         let _ = write!(b, "  ({:.0}%)", hold / UPLINK_HOLD_SECS * 100.0);
                     }
                     COLOR_SIGNAL_GREEN.with_alpha(a)
+                }
+                ExtractionState::Uploading { .. } if apps.backfeed > 0 && apps.ping_cooldown <= 0.0 => {
+                    let key = mode.pick3("[RMB]", "[LT]", "[PING]");
+                    let _ = write!(b, "{key} CATCH SHOTS  x{}", apps.backfeed);
+                    HAZARD_YELLOW
                 }
                 _ => Color::NONE,
             },
@@ -4200,8 +4215,13 @@ fn update_hud(
             }
             HudText::UplinkLabel => match *ext {
                 ExtractionState::Uploading { boss_hold: true, .. } => {
-                    b.push_str(crate::boss::BOSS_HOLD_TEXT);
-                    COLOR_SIGNAL_AMBER.with_alpha(if (t * 6.0).sin() > 0.0 { 1.0 } else { 0.55 })
+                    if let Some(h) = boss.as_ref().filter(|h| h.phase.shielded()) {
+                        b.push_str(if h.pylons == 1 { "DESTROY THE LAST PYLON" } else { "DESTROY THE SHIELD PYLONS" });
+                        COLOR_CYAN
+                    } else {
+                        b.push_str("KILL THE CARRIER TO EXTRACT");
+                        COLOR_SIGNAL_AMBER
+                    }
                 }
                 ExtractionState::Uploading { progress, jammed: true, .. } => {
                     let _ = write!(b, "UPLINK JAMMED! KILL THE JAMMER FIEND  {:.0}%", progress * 100.0);
@@ -5322,8 +5342,8 @@ mod tests {
         let mut rule = world.query_filtered::<(&Node, &BoxShadow), With<SplitRule>>();
         assert_eq!(rule.single(&world).unwrap().0.height, Val::Px(2.0));
 
-        // Every floating label sits on a hard ink shadow and never wraps; only
-        // ink lettering on a solid stamp and the reticle hitmarker go without.
+        // Only the right-aligned notification stack wraps. Both the
+        // ink lettering on a solid stamp and the reticle hitmarker omit shadows.
         let mut labels = world.query::<(&HudText, Option<&TextShadow>, &TextLayout)>();
         let mut seen = 0;
         for (label, shadow, layout) in labels.iter(&world) {
@@ -5333,7 +5353,8 @@ mod tests {
                 _ => {
                     let s = shadow.unwrap_or_else(|| panic!("{label:?} has no shadow"));
                     assert!(s.color.alpha() > 0.9 && s.offset.x >= 1.4 && s.offset.x <= 2.6, "{label:?}");
-                    assert_eq!(layout.linebreak, bevy::text::LineBreak::NoWrap, "{label:?}");
+                    let wrap = if matches!(label, HudText::Toast(_)) { bevy::text::LineBreak::WordBoundary } else { bevy::text::LineBreak::NoWrap };
+                    assert_eq!(layout.linebreak, wrap, "{label:?}");
                 }
             }
         }

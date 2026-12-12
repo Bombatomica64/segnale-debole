@@ -8,10 +8,15 @@ pub mod audio;
 pub mod baked_light;
 pub mod boss;
 pub mod compendium;
+mod contact;
+mod crater;
 pub mod decals;
 pub mod bot_input;
 pub mod dev;
+mod embedded;
 pub mod enemies;
+pub mod enemy_meshes;
+pub mod enemy_textures;
 pub mod extraction;
 pub mod fatality;
 pub mod fx;
@@ -39,6 +44,9 @@ pub mod rumble;
 pub mod sculpt;
 pub mod shader_patch;
 pub mod signal;
+mod relay;
+mod station;
+mod shield;
 pub mod state;
 pub mod style;
 pub mod style_emblem;
@@ -48,6 +56,7 @@ pub mod trials;
 pub mod upgrade_art;
 pub mod upgrades;
 pub mod warmup;
+pub mod weapon_meshes;
 pub mod weapons;
 
 use std::time::Duration;
@@ -63,8 +72,8 @@ impl Plugin for CoreGameplayPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(Color::srgb(0.32, 0.04, 0.03)))
             .insert_resource(GlobalAmbientLight {
-                color: Color::srgb(1.0, 0.55, 0.5),
-                brightness: 90.0,
+                color: Color::srgb(0.51, 0.72, 1.0),
+                brightness: 320.0,
                 ..default()
             })
             // Before PerfPlugin: its finish() reads RaytracingActive.
@@ -123,7 +132,8 @@ impl Plugin for GamePlugin {
         let store = meta::ProfileStore::open(meta::resolve_profile_path(true));
         app.insert_resource(store).add_plugins((CoreGameplayPlugin, hud::HudPlugin));
         // Baked lamp light, bounce + AO for the level (windowed builds; headless tests keep real-time lights).
-        app.add_plugins(baked_light::BakedLightPlugin);
+        app.add_plugins((baked_light::BakedLightPlugin, contact::ContactPlugin));
+        app.add_systems(PreStartup, crater::build);
         // Exact-result lighting shortcut in Bevy's PBR shader (render builds only).
         app.add_plugins(shader_patch::ShaderPatchPlugin);
         // Floor-load GPU pipeline warm-up (`SEGNALE_NO_WARMUP=1` skips it on desktop).

@@ -1,0 +1,16 @@
+{
+  "slug": "cacodemon",
+  "rig_type": "floating_orb",
+  "y_origin": "center",
+  "ref_height": 2.10,
+  "sigma": 0.16,
+  "smooth_radius": 0.07,
+  "bones": [
+    {"name": "BodyRoot", "parent": -1, "bind_pos": [0.00, 0.18, 0.05], "seg_end": [0.00, 0.65, 0.10], "side": 0, "seed_box": {"x": [-1.10, 1.10], "y": [-0.15, 1.15]}, "seed_radius": 0.55},
+    {"name": "BigJaw", "parent": 0, "bind_pos": [0.00, -0.06, -0.22], "seg_end": [0.00, -0.45, -0.68], "side": 0, "mask_bone": true, "mask_gate_bones": [0], "jaw_mask": {"y_lo": [-0.62, -0.42], "y_hi": [-0.12, 0.02], "x_abs": [0.30, 0.55], "z_front": [-0.95, -0.18]}},
+    {"name": "TendrilLOuter", "parent": 0, "bind_pos": [-0.46, -0.48, 0.02], "seg_end": [-0.56, -1.00, 0.05], "side": -1, "seed_box": {"x": [-1.00, -0.32], "y": [-1.15, -0.48]}, "seed_radius": 0.24},
+    {"name": "TendrilLInner", "parent": 0, "bind_pos": [-0.18, -0.52, 0.04], "seg_end": [-0.22, -1.02, 0.06], "side": -1, "seed_box": {"x": [-0.34, -0.02], "y": [-1.15, -0.52]}, "seed_radius": 0.22},
+    {"name": "TendrilRInner", "parent": 0, "bind_pos": [0.18, -0.52, 0.04], "seg_end": [0.22, -1.02, 0.06], "side": 1, "seed_box": {"x": [0.02, 0.34], "y": [-1.15, -0.52]}, "seed_radius": 0.22},
+    {"name": "TendrilROuter", "parent": 0, "bind_pos": [0.46, -0.48, 0.02], "seg_end": [0.56, -1.00, 0.05], "side": 1, "seed_box": {"x": [0.32, 1.00], "y": [-1.15, -0.48]}, "seed_radius": 0.24}
+  ]
+}

@@ -17,7 +17,7 @@
 use bevy::prelude::*;
 use bevy::text::FontSize;
 
-use crate::apps::{overload_cooldown, overload_gate_bars, ping_cooldown, PhoneApps, OVERLOAD_MIN_BARS, PING_MIN_BARS};
+use crate::apps::{overload_cooldown, overload_gate_bars, ping_cooldown, PhoneApps, OVERLOAD_MIN_BARS};
 use crate::gamepad::InputMode;
 use crate::meta::{live_settings, ProfileStore};
 use crate::phone_combat::{flash_cooldown, FLASH_MIN_BARS, PUNCH_COOLDOWN};
@@ -59,7 +59,8 @@ pub struct PlateContext {
     pub overload: (f32, f32),
     pub flash: (f32, f32),
     /// The app gates (enough bars, Emergency Callback / Missed Call aware).
-    pub ping_gate: bool,
+    pub offline_trace: bool,
+    pub catch_ready: bool,
     pub overload_gate: bool,
     pub flash_gate: bool,
     pub auto_fire: bool,
@@ -117,8 +118,14 @@ pub fn plate_look(b: TouchButton, c: &PlateContext) -> PlateLook {
             (BONE_TEXT, t.is_none(), false, if t.is_some() { c.punch.0 } else { 0.0 }, t.unwrap_or_default())
         }
         TouchButton::Ping => {
-            let (r, cd, t) = gated(c.ping_gate, PING_MIN_BARS, c.ping);
-            (ARC_CYAN, r, false, cd, t)
+            let (r, cd, t) = gated(true, 0, c.ping);
+            if c.catch_ready && r {
+                (HAZARD_YELLOW, r, true, cd, "CATCH".to_string())
+            } else if c.offline_trace && r {
+                (HAZARD_YELLOW, r, false, cd, "TRACE".to_string())
+            } else {
+                (ARC_CYAN, r, false, cd, t)
+            }
         }
         TouchButton::Overload => {
             let (r, cd, t) = gated(c.overload_gate, OVERLOAD_MIN_BARS, c.overload);
@@ -338,7 +345,7 @@ fn plate_context(player: Option<&Player>, apps: Option<&PhoneApps>, mods: Option
         c.flash = (frac(a.flash_cooldown, flash_cooldown(mods)), a.flash_cooldown);
         c.overload_gate = overload_gate_bars(bars, a.callback_timer) >= OVERLOAD_MIN_BARS;
     }
-    c.ping_gate = bars >= PING_MIN_BARS || (bars == 0 && mods.missed_call);
+    c.offline_trace = bars == 0 && !mods.missed_call;
     c.flash_gate = bars >= FLASH_MIN_BARS;
     c
 }
@@ -351,6 +358,7 @@ fn update_touch_hud(
     ui_scale: Option<Res<UiScale>>,
     (apps, mods, signal): (Option<Res<PhoneApps>>, Option<Res<PlayerModifiers>>, Option<Res<SignalState>>),
     players: Query<&Player>,
+    extraction: Option<Res<crate::extraction::ExtractionState>>,
     mut parts: Query<(&TouchHudPart, &mut Node, &mut BackgroundColor, &mut BorderColor)>,
     mut texts: Query<(&TouchHudText, &mut Text, &mut TextColor, &mut TextFont)>,
 ) {
@@ -360,7 +368,8 @@ fn update_touch_hud(
     let op = settings.touch_opacity;
     let layout = &touch.layout;
     let frame = &touch.frame;
-    let ctx = plate_context(players.single().ok(), apps.as_deref(), mods.as_deref(), signal.as_deref(), &touch);
+    let mut ctx = plate_context(players.single().ok(), apps.as_deref(), mods.as_deref(), signal.as_deref(), &touch);
+    ctx.catch_ready = apps.is_some_and(|a| a.backfeed > 0) && matches!(extraction.as_deref(), Some(crate::extraction::ExtractionState::Uploading { .. }));
     let stick_active = frame.stick.is_some();
     let (base_c, puck_c) = frame.stick.unwrap_or((layout.stick_rest, layout.stick_rest));
     let r = layout.stick_radius;
@@ -493,16 +502,19 @@ mod tests {
 
     #[test]
     fn plates_show_cooldowns_bar_gates_and_ready_glows() {
-        let ready = PlateContext { bars: 5, ping_gate: true, overload_gate: true, flash_gate: true, ..default() };
+        let ready = PlateContext { bars: 5, overload_gate: true, flash_gate: true, ..default() };
         let o = plate_look(TouchButton::Overload, &ready);
         assert!(o.ready && o.glow && o.readout == "READY" && o.accent == ACID_GREEN, "5G glows acid when usable");
-        let weak = PlateContext { bars: 1, ping_gate: true, ..default() };
+        let weak = PlateContext { bars: 1, ..default() };
         let o = plate_look(TouchButton::Overload, &weak);
         assert!(!o.ready && !o.glow && o.readout == "3 BARS");
         assert_eq!(plate_look(TouchButton::Flash, &weak).readout, "2 BARS");
         assert!(plate_look(TouchButton::Ping, &weak).ready);
+        let trace = PlateContext { offline_trace: true, ..weak };
+        assert_eq!(plate_look(TouchButton::Ping, &trace).readout, "TRACE");
+        assert_eq!(plate_look(TouchButton::Ping, &PlateContext { catch_ready: true, ..trace }).readout, "CATCH");
         // Cooldowns: fill + seconds.
-        let cooling = PlateContext { dash: (0.5, 1.0), punch: (0.2, 0.13), ping: (0.75, 3.0), ping_gate: true, ..default() };
+        let cooling = PlateContext { dash: (0.5, 1.0), punch: (0.2, 0.13), ping: (0.75, 3.0), ..default() };
         let d = plate_look(TouchButton::Dash, &cooling);
         assert!(!d.ready && (d.cooldown - 0.5).abs() < 1e-6 && d.readout == "1.0");
         let p = plate_look(TouchButton::Ping, &cooling);

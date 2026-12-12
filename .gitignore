@@ -13,3 +13,8 @@ android/app/src/main/jniLibs/
 android/local.properties
 # Backend (standalone crate, own target dir)
 server/target/
+# Local before/after screenshot dumps from Starglade asset reviews
+art-src/review/
+# Python bytecode from tools/assets/
+__pycache__/
+*.pyc

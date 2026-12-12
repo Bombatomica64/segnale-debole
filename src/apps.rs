@@ -19,14 +19,21 @@ use crate::enemies::{damage_enemy, Enemy, EnemyAssets, EnemyKind, PingMarked, FI
 use crate::fx::{overlay_layer, spawn_beam, Fx, FxFade, FxMotion, spawn_burst, spawn_flash_light, spawn_lightning, spawn_shockwave, BurstColor, FxAssets, HudFeed};
 use crate::fx::beam_glows;
 use crate::level::{CullableLight, DemonJammer, ExplosiveBarrel, LevelEntity, LevelGrid};
-use crate::physics::sample_floor_height;
+use crate::physics::{has_line_of_sight, sample_floor_height};
+use crate::extraction::ExtractionState;
+use crate::enemies::EnemyProjectile;
 use crate::player::{CursorCaptured, Player};
 use crate::signal::{bars_from_strength, SignalState};
 use crate::state::PlayerModifiers;
 use crate::weapons::{barrel_center, damage_barrel, damage_jammer, knockback_scale, CombatDamage, BARREL_RADIUS};
 
 pub const PING_COOLDOWN: f32 = 4.0;
+/// Full sonar still needs reception. A dead handset can read the local floor plan.
 pub const PING_MIN_BARS: u8 = 1;
+pub const TRACE_STEPS: usize = 5;
+const TRACE_TINT: Color = Color::srgb(1.0, 0.71, 0.12);
+pub const BACKFEED_CAP: u8 = 3;
+pub const BACKFEED_RADIUS: f32 = 12.0;
 pub const PING_MARK_SECS: f32 = 5.5;
 pub const BEACON_SECS: f32 = 4.5;
 pub const OVERLOAD_COOLDOWN: f32 = 10.0;
@@ -67,6 +74,9 @@ pub const HIJACK_STRENGTH: f32 = 5.0;
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct PhoneApps {
     pub ping_cooldown: f32,
+    /// A fixed jammer yields one pulse for this floor’s SOS.
+    pub backfeed: u8,
+    pub backfeed_flash: f32,
     pub overload_cooldown: f32,
     pub ping_active_timer: f32,
     pub overload_flash_timer: f32,
@@ -197,6 +207,7 @@ impl PhoneApps {
         self.spoof_cooldown = (self.spoof_cooldown - dt).max(0.0);
         self.punch_cooldown = (self.punch_cooldown - dt).max(0.0);
         self.punch_anim = (self.punch_anim - dt / crate::phone_combat::PUNCH_ANIM_SECS).max(0.0);
+        self.backfeed_flash = (self.backfeed_flash - dt).max(0.0);
         self.parry_flash = (self.parry_flash - dt).max(0.0);
         self.flash_cooldown = (self.flash_cooldown - dt).max(0.0);
         self.flash_anim = (self.flash_anim - dt / crate::phone_combat::FLASH_ANIM_SECS).max(0.0);
@@ -238,6 +249,68 @@ pub fn packet_targets(distances: &[(usize, f32)], packets: u8, range: f32) -> Ve
 /// from `from` toward the Tower (start cell excluded).
 pub fn tower_route(grid: &LevelGrid, from: IVec2, max_steps: usize) -> Vec<IVec2> {
     grid.walk_route(from, grid.tower).map(|r| r.into_iter().skip(1).take(max_steps).collect()).unwrap_or_default()
+}
+
+/// A short local trace carries no enemy marks, X-ray beacons or bar boost.
+/// Point along the next edge of the walk graph, including the pitch of ramps.
+fn trace_route(commands: &mut Commands, fx: &FxAssets, materials: &mut Assets<StandardMaterial>, grid: &LevelGrid, player: &Transform, goal: IVec2) -> &'static str {
+    let Some(route) = grid.walk_route(grid.world_to_cell(player.translation), goal) else { return "NO ROUTE" };
+    let Some(&first) = route.get(1) else { return "AT TARGET" };
+    let yaw = crate::signal::relative_yaw(*player.forward(), grid.cell_center(first) - player.translation);
+    for (index, edge) in route.windows(2).take(TRACE_STEPS).enumerate() {
+        let start = grid.cell_center(edge[0]);
+        let end = grid.cell_center(edge[1]);
+        let dir = (end - start).with_y(0.0).normalize();
+        // Keep the tip on the source side of the seam. All points stay in
+        // one cell so each arrow lies entirely on one inclined plane.
+        let mut p = start + dir * 1.0;
+        p.y = sample_floor_height(grid, p.x, p.z).unwrap_or(start.y) + 0.078;
+        let up = grid.cell(edge[0]).surface_normal();
+        let fade = FxFade::new(fx.fade_palette(materials, TRACE_TINT, 0.95));
+        let rotation = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(crate::level::yaw_facing(dir.xz()));
+        commands.spawn((
+            LevelEntity, RouteBreadcrumb { index },
+            Fx::new(2.6, FxMotion::Hold, Vec3::ONE),
+            Mesh3d(fx.trace_arrow.clone()), MeshMaterial3d(fade.first()), fade,
+            Transform::from_translation(p).with_rotation(rotation),
+        ));
+    }
+    if yaw.abs() > 2.4 { "TURN BACK" } else if yaw < -0.75 { "LEFT" } else if yaw > 0.75 { "RIGHT" } else { "AHEAD" }
+}
+
+/// A pair of low chevrons. Authored in the XZ plane, pointing north.
+pub(crate) fn trace_arrow() -> Mesh {
+    let mut mesh = crate::mesh_batch::MeshBatch::new();
+    let stroke = Mesh::from(Cuboid::new(0.53, 0.028, 0.145));
+    for z in [-0.2, 0.2] {
+        for side in [-1.0, 1.0] {
+            mesh.append(&stroke, &Transform::from_xyz(0.19 * side, 0.0, z).with_rotation(Quat::from_rotation_y(-side * 0.63)));
+        }
+    }
+    mesh.build().expect("trace chevrons")
+}
+
+fn catch_volley(
+    commands: &mut Commands,
+    grid: &LevelGrid,
+    fx: &FxAssets,
+    shots: &Query<(Entity, &Transform), With<EnemyProjectile>>,
+    center: Vec3,
+) -> u32 {
+    let mut caught = 0;
+    for (entity, tf) in shots {
+        let pos = tf.translation;
+        if pos.distance_squared(center) <= BACKFEED_RADIUS.powi(2) && has_line_of_sight(grid, center, pos) {
+            commands.entity(entity).try_despawn();
+            // The work stays bounded even when a late-floor spiral is intercepted.
+            if caught < 3 {
+                let end = pos.lerp(center, 0.58) - Vec3::Y * 0.75;
+                spawn_lightning(commands, fx, pos, end);
+            }
+            caught += 1;
+        }
+    }
+    caught
 }
 
 fn spawn_route_breadcrumbs(commands: &mut Commands, fx: &FxAssets, materials: &mut Assets<StandardMaterial>, grid: &LevelGrid, cells: &[IVec2]) {
@@ -365,7 +438,8 @@ pub(crate) fn phone_apps(
     ea: Res<EnemyAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     (mut sfx, mut feed, mut decals): (ResMut<SfxQueue>, ResMut<HudFeed>, ResMut<crate::decals::DecalQueue>),
-    (players, decoys): (Query<&Transform, With<Player>>, Query<Entity, With<DecoyHandset>>),
+    (mut players, decoys): (Query<(&Transform, &mut Player)>, Query<Entity, With<DecoyHandset>>),
+    (ext, run, trial, shots): (Res<ExtractionState>, Res<crate::state::RunStats>, Res<crate::trials::TimeTrialState>, Query<(Entity, &Transform), With<EnemyProjectile>>),
     mut enemies: Query<(Entity, &mut Enemy, &GlobalTransform, Option<&mut PingMarked>)>,
     (mut jammers, mut barrels, mut pylons): (
         Query<(&mut DemonJammer, &GlobalTransform)>,
@@ -376,27 +450,36 @@ pub(crate) fn phone_apps(
 ) {
     apps.tick(time.delta_secs());
     let (pad_ping, pad_overload) = pad.map_or((false, false), |g| (g.ping, g.overload));
-    let Ok(ptf) = players.single() else { return };
+    let Ok((ptf, mut player)) = players.single_mut() else { return };
     let center = ptf.translation + Vec3::Y * 1.0;
 
     // ---- PING SCAN ----
     let bot_ping = take_flag(&mut bot, |b| &mut b.ping);
     let ping_pressed = (captured.0 && mouse.just_pressed(MouseButton::Right)) || std::mem::take(&mut apps.force_ping) || bot_ping || pad_ping;
-    if ping_pressed && signal.bars == 0 && mods.missed_call {
-        // ---- MISSED CALL decoy (0 bars) ----
-        if apps.ping_cooldown > 0.0 {
-            sfx.play(SfxEvent::Denied);
-            feed.toast(format!("MISSED CALL: {:.1}s", apps.ping_cooldown), Color::srgb(1.0, 0.5, 0.2));
-        } else {
+    let cast = ping_pressed && apps.ping_cooldown <= 0.0;
+    if cast && signal.bars == 0 {
+        apps.cast_anim = 1.0;
+        apps.ping_cooldown = ping_cooldown(&mods);
+        sfx.play(SfxEvent::Ping);
+        if mods.missed_call {
             for d in &decoys {
                 commands.entity(d).try_despawn();
             }
             spawn_decoy(&mut commands, &fx, ptf.translation + Vec3::Y * 0.25);
-            apps.ping_cooldown = ping_cooldown(&mods);
-            apps.cast_anim = 1.0;
-            sfx.play(SfxEvent::Ping);
-            feed.toast(format!("MISSED CALL DECOY DEPLOYED ({DECOY_SECS:.1}s)"), Color::srgb(1.0, 0.75, 0.2));
+            feed.toast(format!("MISSED CALL DECOY DEPLOYED ({DECOY_SECS:.1}s)"), TRACE_TINT);
+        } else {
+            apps.ping_cooldown = apps.ping_cooldown.min(2.6);
+            let goal = if run.mode.is_time_trial() {
+                crate::trials::time_trial_gates().get(trial.next_gate).map_or(grid.tower, |gate| gate.respawn)
+            } else {
+                grid.tower
+            };
+            let bearing = trace_route(&mut commands, &fx, &mut materials, &grid, ptf, goal);
+            feed.toast(format!("OFFLINE TRACE  /  {bearing}"), TRACE_TINT);
         }
+    } else if ping_pressed && signal.bars == 0 {
+        sfx.play(SfxEvent::Denied);
+        feed.toast(format!("PING  /  {:.1}s", apps.ping_cooldown), TRACE_TINT);
     } else if ping_pressed {
         match app_block_reason(signal.bars, PING_MIN_BARS, apps.ping_cooldown) {
             Some(why) => {
@@ -454,6 +537,21 @@ pub(crate) fn phone_apps(
                     spawn_route_breadcrumbs(&mut commands, &fx, &mut materials, &grid, &route);
                 }
             }
+        }
+    }
+
+    // A normal Ping, offline trace or Missed Call can catch a volley. Only
+    // spend a cell on an actual intercept, never just for checking the map.
+    if cast && apps.backfeed > 0 && matches!(*ext, ExtractionState::Uploading { .. }) {
+        let caught = catch_volley(&mut commands, &grid, &fx, &shots, center);
+        if caught > 0 {
+            apps.backfeed -= 1;
+            let armor = (player.max_armor - player.armor).clamp(0.0, 5.0 * caught.min(5) as f32);
+            player.armor += armor;
+            apps.backfeed_flash = 0.55;
+            spawn_shockwave(&mut commands, &fx, &mut materials, center, BACKFEED_RADIUS, 0.45, TRACE_TINT, 0.95, true);
+            sfx.play(SfxEvent::PhoneParry);
+            feed.toast(format!("BACKFEED  /  {caught} CAUGHT  +{armor:.0} ARMOR"), TRACE_TINT);
         }
     }
 
@@ -699,6 +797,7 @@ const HIJACK_RING_COLOR: Color = Color::srgb(0.25, 1.0, 0.85);
 /// and route beams, route discs, hijack hotspots): palettes built at startup.
 fn prewarm_app_fades(fx: Res<FxAssets>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let mut glows = vec![
+        (TRACE_TINT, 0.95),
         (Color::srgb(0.2, 0.95, 1.0), 0.85),
         (Color::srgb(0.55, 1.0, 1.0), 0.42),
         (Color::srgb(0.35, 0.9, 1.0), 0.95),

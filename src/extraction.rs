@@ -359,18 +359,40 @@ fn reset_extraction(
     rush.0.clear();
     clear.0 = sky_for_floor(grid.floor);
     let tower = grid.tower_world();
-    // Rings on the pedestal and on the atrium floor around it.
-    for floor_y in [tower.y, 0.0] {
-        let r = ring_radius_at(floor_y, tower.y);
-        let mat = ring_mat.0.clone();
-        commands.spawn((
-            LevelEntity,
-            SignalRingFx { material: mat.clone() },
-            Mesh3d(meshes.add(Torus::new(r - 0.12, r))),
-            MeshMaterial3d(mat),
-            Transform::from_translation(tower.with_y(floor_y + 0.06)),
-        ));
+    commands.spawn((
+        LevelEntity,
+        SignalRingFx { material: ring_mat.0.clone() },
+        Mesh3d(meshes.add(ground_ring(&grid))),
+        MeshMaterial3d(ring_mat.0.clone()),
+        Transform::from_translation(tower.with_y(0.0)),
+    ));
+}
+
+/// Follow the intersection of the spherical signal boundary and the ground,
+/// including the two approach ramps. No duplicate floating hoop at eye height.
+fn ground_ring(g: &LevelGrid) -> Mesh {
+    let tower = g.tower_world();
+    let mut batch = crate::mesh_batch::MeshBatch::new();
+    let segment = Mesh::from(Cuboid::default());
+    for k in 0..144 {
+        let angle = k as f32 * std::f32::consts::TAU / 144.0;
+        let dir = Vec3::new(angle.sin(), 0.0, angle.cos());
+        let mut r = ring_radius_at(0.0, tower.y);
+        let mut y = 0.0;
+        for _ in 0..4 {
+            let at = tower + dir * r;
+            y = crate::physics::sample_floor_height(g, at.x, at.z).unwrap_or(0.0);
+            r = ring_radius_at(y, tower.y);
+        }
+        let tick = k % 6 == 0;
+        let width = if tick { 0.32 } else { 0.095 };
+        let at = dir * (r - width * 0.5) + Vec3::Y * (y + 0.044);
+        let tf = Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_y(angle))
+            .with_scale(Vec3::new(if tick { 0.14 } else { 0.34 }, 0.035, width));
+        batch.append(&segment, &tf);
     }
+    batch.build().expect("signal boundary")
 }
 
 /// Drop a glowing supply pickup on the next ring-perimeter cell.
@@ -649,7 +671,8 @@ fn alarm_atmosphere(
     mut clear: ResMut<ClearColor>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     ring_mat: Option<Res<SignalRingMaterial>>,
-    rings: Query<(&SignalRingFx, &mut Transform)>,
+    rings: Query<(), With<SignalRingFx>>,
+    crater: Option<Res<crate::crater::Crater>>,
     mut beacons: Query<&mut PointLight, (With<TowerBeacon>, Without<AlarmLight>)>,
     mut alarms: Query<(&AlarmLight, &mut CullableLight), Without<TowerBeacon>>,
 ) {
@@ -657,7 +680,8 @@ fn alarm_atmosphere(
     let uploading = matches!(*state, ExtractionState::Uploading { .. });
     let jammed = matches!(*state, ExtractionState::Uploading { jammed: true, .. });
     let pulse = 0.5 + 0.5 * (t * 6.0).sin();
-    let sky = alarm_sky(grid.map_or(SKY_COLOR, |g| sky_for_floor(g.floor)), uploading, pulse);
+    let floor = grid.map_or(1, |g| g.floor);
+    let sky = alarm_sky(sky_for_floor(floor), uploading, pulse);
     if clear.0 != sky {
         clear.0 = sky;
     }
@@ -673,14 +697,10 @@ fn alarm_atmosphere(
         let k = (0.5 + 0.5 * (t * 7.0 + a.phase).sin()).powi(2);
         cull.set_intensity(if uploading { 2_500_000.0 * k } else { 0.0 });
     }
-    let mut any_ring = false;
-    for (_, mut tf) in rings {
-        any_ring = true;
-        let s = 1.0 + 0.03 * (t * 3.0).sin();
-        tf.scale = Vec3::new(s, 1.0 + 2.0 * pulse, s);
+    if let Some(crater) = crater {
+        crater.tint(&mut materials, floor, if uploading { pulse } else { 0.0 });
     }
-    // Every ring shares one material: tint it once.
-    if any_ring
+    if !rings.is_empty()
         && let Some(ring_mat) = ring_mat
         && let Some(mut m) = materials.get_mut(&ring_mat.0)
     {

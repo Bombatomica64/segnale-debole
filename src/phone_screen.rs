@@ -15,7 +15,7 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::apps::{app_block_reason, overload_cooldown, ping_cooldown, PhoneApps, OVERLOAD_MIN_BARS, PING_MIN_BARS};
+use crate::apps::{app_block_reason, overload_cooldown, ping_cooldown, PhoneApps, OVERLOAD_MIN_BARS};
 use crate::phone_combat::{flash_cooldown, FLASH_MIN_BARS};
 use crate::extraction::ExtractionState;
 use crate::audio::{SfxEvent, SfxQueue};
@@ -46,6 +46,8 @@ pub struct PhoneScreenSnapshot {
     pub near_tower: bool,
     pub tower_dir_angle: f32,
     pub tower_distance: f32,
+    pub backfeed: u8,
+    pub caught: bool,
     pub ping_cd: f32,
     pub ping_max_cd: f32,
     pub overload_cd: f32,
@@ -95,6 +97,8 @@ impl Default for PhoneScreenSnapshot {
             near_tower: false,
             tower_dir_angle: 0.0,
             tower_distance: 42.0,
+            backfeed: 0,
+            caught: false,
             ping_cd: 0.0,
             ping_max_cd: 4.0,
             overload_cd: 0.0,
@@ -228,6 +232,8 @@ fn update_phone_screen(
         near_tower: signal.near_tower,
         tower_dir_angle: signal.tower_dir_angle,
         tower_distance: signal.tower_distance,
+        backfeed: apps.backfeed,
+        caught: apps.backfeed_flash > 0.0,
         ping_cd: apps.ping_cooldown,
         ping_max_cd: ping_cooldown(&mods).max(0.1),
         overload_cd: apps.overload_cooldown,
@@ -309,19 +315,10 @@ pub const NOTIF_CYAN: Color = Color::srgb(0.35, 0.95, 1.0);
 pub const NOTIF_AMBER: Color = Color::srgb(1.0, 0.72, 0.18);
 pub const NOTIF_ACID: Color = Color::srgb(0.55, 1.0, 0.25);
 
-/// Floor sector subtitles for the deploy cold open (Floors 1-5).
-pub const SECTOR_SUBTITLES: [&str; 5] = [
-    "SECTOR 01 // BASEMENT GARAGE",
-    "SECTOR 02 // SERVER ANNEX",
-    "SECTOR 03 // COOLING CORE",
-    "SECTOR 04 // BLACKOUT VAULT",
-    "SECTOR 05 // ROOFTOP RELAY",
-];
-
 /// Deploy subtitle of `floor` (Endless floors get an Overdrive sector tag).
 pub fn sector_subtitle(floor: u32) -> String {
     match floor {
-        1..=5 => SECTOR_SUBTITLES[floor as usize - 1].to_string(),
+        1..=5 => crate::hud::sector_label(floor),
         f => format!("SECTOR {f:02} // OVERDRIVE DEPTHS"),
     }
 }
@@ -961,10 +958,14 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
     // ---- 5. Chunky At-a-Glance App Tiles (y = 170..212): PNG / FLSH / EMP ----
     let (ping_lbl, flash_lbl, emp_lbl) = tile_labels_for(s);
     let [(px0, tw), (px1, _), (px2, _)] = TILE_COLS;
-    if s.decoy_ready {
+    if s.backfeed > 0 && s.sos_progress.is_some() && s.ping_cd <= 0.0 {
+        draw_special_tile(&mut g, px0, 170, tw, 42, ping_lbl, "CATCH", [41, 22, 3], [255, 150, 43], [255, 225, 125], s.time);
+    } else if s.decoy_ready {
         draw_special_tile(&mut g, px0, 170, tw, 42, ping_lbl, "DECOY", [44, 26, 4], [255, 196, 48], [255, 214, 90], s.time);
+    } else if s.bars == 0 && s.ping_cd <= 0.0 {
+        draw_special_tile(&mut g, px0, 170, tw, 42, ping_lbl, "TRACE", [44, 34, 8], [255, 196, 48], [255, 214, 90], s.time);
     } else {
-        draw_app_tile(&mut g, px0, 170, tw, 42, ping_lbl, s.bars, PING_MIN_BARS, s.ping_cd, s.ping_max_cd, s.ping_flash > 0.0);
+        draw_app_tile(&mut g, px0, 170, tw, 42, ping_lbl, s.bars, 0, s.ping_cd, s.ping_max_cd, s.ping_flash > 0.0);
     }
     if s.flash_anim > 0.0 {
         // White-hot strobe tile while the LED fires.
@@ -1029,12 +1030,16 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
     }
     // Milestone 33 accents (outermost frame, drawn last so they read on top):
     // golden parry > white camera strobe > punch impact (orange hit / dim swing).
-    if s.parry_flash > 0.0 {
+    if s.parry_flash > 0.0 || s.caught {
         let gold = [255, 214, 70];
         g.rect_thick_outline(0, 0, SCREEN_W as i32, SCREEN_H as i32, gold);
         g.rect_thick_outline(3, 3, SCREEN_W as i32 - 6, SCREEN_H as i32 - 6, [255, 246, 200]);
         g.rect(40, 0, 80, 22, [70, 52, 6]);
-        g.text(51, 4, "PARRY", 2, gold);
+        if s.parry_flash > 0.0 {
+            g.text(51, 4, "PARRY", 2, gold);
+        } else {
+            g.text(45, 4, "CAUGHT", 2, gold);
+        }
     } else if s.flash_anim > 0.0 {
         let k = s.flash_anim.clamp(0.0, 1.0);
         let wash = [255, 250, 236];
@@ -1399,8 +1404,8 @@ mod tests {
         n.searching();
         assert_eq!(n.banner(), Some((NotifKind::Searching, SEARCHING_TEXT)));
         assert_eq!(n.on_bars(5), None, "quiet right after a deploy");
-        assert_eq!(sector_subtitle(1), "SECTOR 01 // BASEMENT GARAGE");
-        assert_eq!(sector_subtitle(5), "SECTOR 05 // ROOFTOP RELAY");
+        assert_eq!(sector_subtitle(1), "SECTOR 01 // RUST BUNKER");
+        assert_eq!(sector_subtitle(5), "SECTOR 05 // OBSIDIAN CORE");
         assert!(sector_subtitle(7).starts_with("SECTOR 07"));
     }
 

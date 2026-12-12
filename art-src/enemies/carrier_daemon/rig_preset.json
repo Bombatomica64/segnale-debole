@@ -1,0 +1,13 @@
+{
+  "slug": "carrier_daemon",
+  "rig_type": "rigid_sculpt",
+  "y_origin": "min",
+  "ref_height": 3.80,
+  "sigma": 0.22,
+  "smooth_radius": 0.09,
+  "bones": [
+    {"name": "ChassisRoot", "parent": -1, "bind_pos": [0.00, 1.90, 0.02], "seg_end": [0.00, 3.20, 0.02], "side": 0, "seed_box": {"x": [-1.80, 1.80], "y": [-0.10, 3.90]}, "seed_radius": 0.85},
+    {"name": "Jaw", "parent": 0, "bind_pos": [0.00, 3.04, -0.18], "seg_end": [0.00, 2.86, -0.45], "side": 0, "mask_bone": true, "mask_gate_bones": [0], "jaw_mask": {"y_lo": [2.78, 2.90], "y_hi": [3.02, 3.12], "x_abs": [0.14, 0.28], "z_front": [-0.55, -0.12]}},
+    {"name": "FurnaceCore", "parent": 0, "bind_pos": [0.00, 2.05, -0.35], "seg_end": [0.00, 2.35, -0.55], "side": 0, "seed_box": {"x": [-0.45, 0.45], "y": [1.75, 2.55], "z": [-1.00, -0.20]}, "seed_radius": 0.35}
+  ]
+}

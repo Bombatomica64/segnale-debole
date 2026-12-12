@@ -16,7 +16,7 @@ use crate::decals::{DecalKind, DecalQueue, DecalRequest};
 use crate::fx::{needle_collar_transform, spawn_burst, spawn_death_gibs, spawn_flash_light, BurstColor, FxAssets, GibMat, HudFeed, ShotShape};
 use crate::apps::spawn_hijack_hotspot;
 use crate::level::{Cell, CullableLight, DemonJammer, LevelEntity, LevelGrid, RampDir, SignalTower, CEILING_HEIGHT};
-use crate::mesh_batch::{MaterialBatches, MeshBatch};
+use crate::mesh_batch::MaterialBatches;
 use crate::physics::{count_wall_occlusions, has_line_of_sight, raycast_grid, resolve_player_movement, sample_floor_height, PLAYER_RADIUS};
 use crate::player::{Player, PLAYER_EYE_HEIGHT};
 use crate::sculpt;
@@ -1001,8 +1001,9 @@ pub struct EnemyAssets {
     pub carrier_core: Handle<StandardMaterial>,
     /// Translucent cyan-violet Signal Shield shell (boss, while shielded).
     pub boss_shield: Handle<StandardMaterial>,
-    /// Faceted geodesic shield shell + 2 tilted containment bands (unit radius).
+    /// Hexagonal containment field (unit radius).
     pub boss_shield_mesh: Handle<Mesh>,
+    pub damaged_shield_mesh: Handle<Mesh>,
     /// Cyan-violet tether beam from a Shield Pylon to the boss.
     pub boss_tether: Handle<StandardMaterial>,
     /// Shield Pylon glowing emitter.
@@ -1013,6 +1014,8 @@ pub struct EnemyAssets {
     pub models: [Vec<EnemyPart>; KIND_COUNT],
     /// Per-kind articulated sub-pivots (Fiend emitter, Sniper dish, boss halo + cannons).
     pub rigs: [Vec<RigModel>; KIND_COUNT],
+    /// Per-kind GPU-skinned skeleton templates (for `SMH2` sculpted meshes).
+    pub skeletons: [Option<crate::enemy_meshes::SkeletonDef>; KIND_COUNT],
     /// Rigid parts each model was baked from (one entity each before batching).
     pub source_part_counts: [usize; KIND_COUNT],
     /// Pre-baked Shield Pylon model (all `PartRole::Static`).
@@ -1388,6 +1391,8 @@ fn create_enemy_assets(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut inv_binds: Option<ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>>,
+    profile: Option<Res<crate::meta::ProfileStore>>,
 ) {
     let hide = images.add(crate::assets_gen::demon_hide_texture().into_image());
     let gunmetal = images.add(crate::assets_gen::gunmetal_plate_texture().into_image());
@@ -1403,15 +1408,10 @@ fn create_enemy_assets(
     fiend_ring.emissive = LinearRgba::rgb(1.0, 5.5, 0.4);
     let mut sniper_laser = crate::fx::additive_glow(Color::srgb(1.0, 0.12, 0.12), 0.85);
     sniper_laser.emissive = LinearRgba::rgb(14.0, 0.6, 0.5);
-    // Crisp sci-fi containment barrier: lit additive so the faceted shell and its
-    // bands shade, while the boss's sculpted details stay readable inside.
+    let crystal = images.add(crate::shield::crystal());
     let boss_shield = StandardMaterial {
-        base_color: Color::srgba(0.18, 0.45, 1.0, 0.11),
-        emissive: LinearRgba::rgb(0.28, 0.65, 1.8),
-        perceptual_roughness: 0.2,
+        unlit: true,
         alpha_mode: AlphaMode::Add,
-        cull_mode: None,
-        double_sided: true,
         ..default()
     };
     // Slim saturated electric-cobalt tether (no white-hot washout over the boss).
@@ -1452,13 +1452,71 @@ fn create_enemy_assets(
             eye(Color::srgb(1.0, 0.6, 0.08), LinearRgba::rgb(6.0, 2.6, 0.1)),
         ),
     ];
-    let looks = templates.map(|(body, eye_tpl)| {
+    let tex_quality = crate::meta::live_settings(profile.as_deref()).texture_quality;
+    let mut loaded_meshes: [Option<crate::enemy_meshes::LoadedEnemyMesh>; KIND_COUNT] = std::array::from_fn(|idx| {
+        crate::enemy_meshes::load_enemy_mesh(EnemyKind::ALL[idx], tex_quality, &mut meshes, &mut images, &mut inv_binds)
+    });
+    let tex_bank_entries: Vec<crate::enemy_meshes::SculptedTextureEntry> =
+        loaded_meshes.iter().filter_map(|m| m.as_ref().map(|lm| lm.bank_entry.clone())).collect();
+    commands.insert_resource(crate::enemy_meshes::SculptedTextureBank {
+        applied: tex_quality,
+        entries: tex_bank_entries,
+    });
+
+    let looks = std::array::from_fn(|idx| {
+        let kind = EnemyKind::ALL[idx];
+        let (mut body, eye_tpl) = templates[idx].clone();
+        let emissive_map = if let Some(lm) = &loaded_meshes[idx] {
+            // Sculpted 3D mesh override: unique 0..1 UVs + pre-baked PBR albedo/emissive.
+            body.base_color = Color::WHITE;
+            body.base_color_texture = Some(lm.albedo.clone());
+            body.uv_transform = Affine2::IDENTITY;
+            body.perceptual_roughness = 0.76;
+            body.metallic = 0.12;
+            lm.emissive.clone()
+        } else if let Some(ov) = crate::enemy_textures::load_override(kind, &mut images) {
+            // Starglade textures are pre-colored and OKLab-locked: use neutral white
+            // base_color so the procedural greyscale tint does not double-darken them.
+            body.base_color = Color::WHITE;
+            body.base_color_texture = Some(ov.albedo);
+            ov.emissive
+        } else {
+            None
+        };
         let base = body.emissive;
-        let with = |e: LinearRgba| StandardMaterial { emissive: e, ..body.clone() };
+        let with = |e: LinearRgba| StandardMaterial { emissive: e, emissive_texture: None, ..body.clone() };
         EnemyLookMaterials {
             body_emissive: base,
             eye_emissive: eye_tpl.emissive,
-            body: std::array::from_fn(|state| materials.add(with(body_state_emissive(base, state, 1.0)))),
+            body: std::array::from_fn(|state| {
+                if let Some(em_tex) = &emissive_map {
+                    // Keep glowing veins/eyes alive across calm, enraged, marked,
+                    // AND stunned states! Tint base_color for full-body feedback
+                    // and boost vein emissive so enrage/stun read unmistakably.
+                    let mut bc = body.base_color.to_linear();
+                    let mut em = crate::enemy_textures::EMISSIVE_MAP_GAIN;
+                    if state & LOOK_ENRAGED != 0 {
+                        bc = LinearRgba::rgb(bc.red * 1.15, bc.green * 0.55, bc.blue * 1.35);
+                        em = LinearRgba::rgb(em.red * 1.35 + 1.4, em.green * 0.45, em.blue * 1.4 + 2.2);
+                    }
+                    if state & LOOK_MARKED != 0 {
+                        bc = LinearRgba::rgb(bc.red * 0.75, bc.green * 1.15, bc.blue * 1.30);
+                        em = LinearRgba::rgb(em.red, em.green + 0.8, em.blue + 1.4);
+                    }
+                    if state & LOOK_STUNNED != 0 {
+                        bc = LinearRgba::rgb(bc.red * 0.70, bc.green * 1.15, bc.blue * 1.40);
+                        em = LinearRgba::rgb(em.red * 0.6 + 0.8, em.green * 1.2 + 1.6, em.blue * 1.5 + 2.4);
+                    }
+                    materials.add(StandardMaterial {
+                        base_color: Color::LinearRgba(bc),
+                        emissive: em,
+                        emissive_texture: Some(em_tex.clone()),
+                        ..body.clone()
+                    })
+                } else {
+                    materials.add(with(body_state_emissive(base, state, 1.0)))
+                }
+            }),
             flash: std::array::from_fn(|state| {
                 std::array::from_fn(|step| materials.add(with(body_flash_emissive(base, state, 1.0, step))))
             }),
@@ -1471,15 +1529,7 @@ fn create_enemy_assets(
         }
     });
 
-    // Faceted geodesic shield shell + 2 tilted equatorial containment bands (one mesh).
-    let mut shell = MeshBatch::new();
-    shell.append(&sculpt::ridged_sphere(Vec3::ONE, 8, 12, 0.03, 6.0, true), &Transform::IDENTITY);
-    let band = sculpt::armored_ring(1.02, 0.025, 0.035, 24, true);
-    shell.append(&band, &Transform::from_rotation(rx(0.35)));
-    shell.append(&band, &Transform::from_rotation(rz(-0.35)));
-    // Crisp equatorial orbital ring.
-    shell.append(&sculpt::armored_ring(1.05, 0.035, 0.05, 32, true), &Transform::IDENTITY);
-    let boss_shield_mesh = meshes.add(shell.build().expect("shield shell has triangles"));
+    let boss_shield_mesh = meshes.add(crate::shield::field(false));
 
     let mut a = EnemyAssets {
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
@@ -1524,11 +1574,17 @@ fn create_enemy_assets(
         }),
         boss_shield: materials.add(boss_shield),
         boss_tether: materials.add(boss_tether),
-        pylon_core: materials.add(glow(Color::srgb(0.03, 0.22, 0.72), LinearRgba::rgb(0.05, 0.58, 1.85))),
+        pylon_core: materials.add(StandardMaterial {
+            base_color_texture: Some(crystal.clone()),
+            emissive_texture: Some(crystal),
+            ..glow(Color::srgb(0.03, 0.22, 0.72), LinearRgba::rgb(0.21, 2.45, 4.4))
+        }),
         boss_shield_mesh,
+        damaged_shield_mesh: meshes.add(crate::shield::field(true)),
         looks,
         models: Default::default(),
         rigs: Default::default(),
+        skeletons: Default::default(),
         source_part_counts: [0; KIND_COUNT],
         pylon_model: Vec::new(),
         pylon_ring: RigModel { kind: RigKind::PylonRing, rest: Transform::IDENTITY, parts: Vec::new() },
@@ -1536,6 +1592,27 @@ fn create_enemy_assets(
     for kind in EnemyKind::ALL {
         let i = kind.index();
         let look = a.looks[i].clone();
+        if let Some(lm) = loaded_meshes[i].take() {
+            // Preserve non-body gameplay telegraph rigs (Jammer antenna, Sniper rail-rifle,
+            // Carrier twin shoulder cannons & broadcast halo) alongside the sculpted body!
+            let (_body, rigs) = sculpt_model(kind, &a, &look.body[0], &look.eye);
+            let keep_rigs: Vec<RigModel> = rigs
+                .into_iter()
+                .filter(|(rk, _, _)| matches!(rk, RigKind::FiendEmitter | RigKind::SniperCannon | RigKind::BossCannon | RigKind::BossHalo))
+                .map(|(rk, mut rest, s)| {
+                    if rk == RigKind::SniperCannon {
+                        // Seat shoulder rail-cannon flush onto the sculpted Relay Sniper's right pauldron.
+                        rest.translation.y -= 0.16;
+                    }
+                    RigModel { kind: rk, rest, parts: s.bake(&mut meshes, Some(&look)) }
+                })
+                .collect();
+            a.source_part_counts[i] = 1 + keep_rigs.len();
+            a.models[i] = vec![EnemyPart { mesh: lm.mesh, material: look.body[0].clone(), role: PartRole::Body }];
+            a.rigs[i] = keep_rigs;
+            a.skeletons[i] = lm.skeleton;
+            continue;
+        }
         let (body, rigs) = sculpt_model(kind, &a, &look.body[0], &look.eye);
         a.source_part_counts[i] = body.parts + rigs.iter().map(|(_, _, s)| s.parts).sum::<usize>();
         a.models[i] = body.bake(&mut meshes, Some(&look));
@@ -1547,52 +1624,51 @@ fn create_enemy_assets(
     commands.insert_resource(a);
 }
 
-/// Shield Pylon: armored relay obelisk + its orbiting ring rig.
+/// A split induction cradle. The crystal sits inside the damage volume,
+/// exposed between the foot and crown from every approach direction.
 fn sculpt_pylon(a: &EnemyAssets) -> (Sculptor, RigBuild) {
-    let (mp, hz, ob, core, horn, bone) = (&a.metal_plate, &a.hazard, &a.obsidian, &a.pylon_core, &a.horn, &a.bone);
-    let id = Quat::IDENTITY;
-    let oct = ry(PI / 8.0);
-    let diag = |k: usize| {
-        let ang = k as f32 * FRAC_PI_2 + PI / 4.0;
-        v3(ang.cos(), 0.0, ang.sin())
-    };
+    let (iron, steel, brass, blue, ice, glass) =
+        (&a.sniper_liner, &a.sniper_ti, &a.baron_gold, &a.pylon_core, &a.caco_iris, &a.phase_obsidian);
     let mut p = Sculptor::default();
-    // Multi-tiered octagonal base + hazard warning collar.
-    p.at(&sculpt::tapered_prism(8, 0.86, 0.76, 0.22, true), mp, v3(0.0, 0.11, 0.0), oct, MID);
-    p.at(&sculpt::tapered_prism(8, 0.66, 0.56, 0.2, true), ob, v3(0.0, 0.32, 0.0), oct, MID);
-    p.at(&sculpt::tapered_prism(8, 0.5, 0.46, 0.12, true), hz, v3(0.0, 0.48, 0.0), oct, MID);
-    // Four sloped armored buttress fins leaning into the shaft.
-    let fin = sculpt::wedge_plate(0.14, 0.8, 0.5, 0.6, 0.35, -0.14);
-    for k in 0..4 {
-        let o = diag(k);
-        p.at(&fin, mp, o * 0.52 + Vec3::Y * 0.62, orient(Vec3::Y, -o), MID);
-    }
-    // Tapered obsidian-iron obelisk: lower shaft, containment cage, upper shaft, emitter cap.
-    p.at(&sculpt::tapered_prism(8, 0.32, 0.27, 0.52, true), ob, v3(0.0, 0.8, 0.0), oct, MID);
-    let collar = sculpt::armored_ring(0.31, 0.06, 0.06, 8, true);
-    p.at(&collar, mp, v3(0.0, 1.06, 0.0), oct, MID);
-    p.at(&collar, mp, v3(0.0, 2.1, 0.0), oct, MID);
-    // Thick beveled armor cage struts (wedged, wider at the collars) + mid clamp bands.
-    let strut = sculpt::wedge_plate(0.13, 1.04, 0.1, 0.72, 0.8, 0.0);
-    let clamp = bbox(0.17, 0.07, 0.13, 0.02);
-    for k in 0..4 {
-        let o = diag(k);
-        p.at(&strut, ob, o * 0.3 + Vec3::Y * 1.58, orient(Vec3::Y, -o), MID);
-        p.at(&clamp, mp, o * 0.31 + Vec3::Y * 1.58, orient(Vec3::Y, -o), MID);
-    }
-    // Deep electric-cobalt faceted crystal core inside the cage.
-    p.at(&sculpt::ridged_sphere(v3(0.2, 0.5, 0.2), 6, 6, 0.0, 0.0, true), core, v3(0.0, 1.58, 0.0), id, MID);
-    p.at(&sculpt::tapered_prism(8, 0.26, 0.2, 0.36, true), ob, v3(0.0, 2.28, 0.0), oct, MID);
-    p.at(&sculpt::tapered_prism(8, 0.22, 0.1, 0.18, true), mp, v3(0.0, 2.55, 0.0), oct, MID);
-    p.at(&gem(0.09), core, v3(0.0, 2.68, 0.0), id, MID);
-    // Crown of four smoothly curved charred spikes with bone tips.
-    for k in 0..4 {
-        let o = diag(k);
-        p.sweep(horn, bone, o * 0.16 + Vec3::Y * 2.56, (0.05, 0.006), [o * 0.12 + Vec3::Y * 0.12, o * 0.3 + Vec3::Y * 0.26, o * 0.24 + Vec3::Y * 0.48], 0.66, MID);
-    }
-    // Orbiting beveled ring (spun in the boss system).
     let mut ring = Sculptor::default();
-    ring.at(&sculpt::armored_ring(0.52, 0.05, 0.07, 16, true), core, Vec3::ZERO, id, MID);
+    let y = |h| Vec3::Y * h;
+    let oct = ry(PI / 8.0);
+    for (h, bottom, top, height, mat) in [
+        (0.10, 0.87, 0.81, 0.20, iron), (0.22, 0.81, 0.79, 0.04, blue),
+        (0.32, 0.80, 0.63, 0.16, steel), (0.47, 0.61, 0.49, 0.14, iron),
+        (0.56, 0.52, 0.54, 0.04, brass), (0.65, 0.55, 0.46, 0.14, glass),
+        (0.76, 0.39, 0.30, 0.08, blue), (0.83, 0.33, 0.20, 0.06, steel),
+        (2.38, 0.20, 0.39, 0.12, steel), (2.47, 0.45, 0.47, 0.06, blue),
+        (2.56, 0.48, 0.35, 0.12, iron), (2.65, 0.33, 0.19, 0.06, brass),
+        (2.73, 0.17, 0.08, 0.12, ice),
+    ] {
+        p.at(&sculpt::tapered_prism(12, bottom, top, height, true), mat, y(h), oct, MID);
+    }
+    // Six facets frame a hot centre. Narrow gaps separate the
+    // individual crystal splinters and let the central current show through.
+    p.limb(ice, y(0.82), y(2.42), (0.077, 0.077), 8, MID);
+    for k in 0..6 {
+        let r = ry(k as f32 * TAU / 6.0);
+        let out = r * Vec3::Z;
+        let at = |radius, h| out * radius + y(h);
+        let waist = at(0.255, 1.65);
+        p.limb(blue, at(0.035, 0.94), waist, (0.012, 0.15), 5, MID);
+        p.limb(blue, waist, at(0.045, 2.27), (0.15, 0.015), 5, MID);
+        p.limb(glass, at(0.11, 1.14), at(0.405, 1.64), (0.018, 0.075), 4, MID);
+        p.limb(glass, at(0.405, 1.64), at(0.13, 2.13), (0.075, 0.012), 4, MID);
+        let lean = r * rx(-0.43);
+        p.at(&bbox(0.23, 0.77, 0.21, 0.045), iron, at(0.61, 0.48), lean, MID);
+        p.at(&bbox(0.15, 0.55, 0.045, 0.018), steel, at(0.717, 0.52), lean, MID);
+        p.at(&bbox(0.07, 0.23, 0.045, 0.012), blue, at(0.755, 0.52), lean, MID);
+        // Segmented transmitter with three orbiting points of light.
+        ring.at(&bbox(0.32, 0.055, 0.086, 0.018), blue, out * 0.56, r, MID);
+        if k % 2 == 0 {
+            p.limb(iron, at(0.41, 2.49), at(0.50, 3.04), (0.115, 0.035), 5, MID);
+            p.limb(ice, at(0.52, 2.55), at(0.54, 2.95), (0.036, 0.014), 5, MID);
+            p.limb(steel, at(0.46, 0.7), at(0.58, 1.32), (0.12, 0.015), 5, MID);
+            ring.at(&gem(0.065), blue, out * 0.56, r, MID);
+        }
+    }
     (p, (RigKind::PylonRing, Transform::from_xyz(0.0, 2.55, 0.0), ring))
 }
 
@@ -2237,12 +2313,16 @@ pub fn spawn_enemy(
     // The body pivot carries the first static (never re-tinted) part itself:
     // one entity fewer per demon. Tintable Body / Eye parts stay children.
     let pivot_part = model.iter().position(|p| p.role == PartRole::Static);
+    let mut skinned_target = None;
     for (i, part) in model.iter().enumerate() {
         if Some(i) == pivot_part {
             commands.entity(pivot).insert((Mesh3d(part.mesh.clone()), MeshMaterial3d(part.material.clone())));
             continue;
         }
         let e = commands.spawn((ChildOf(pivot), Mesh3d(part.mesh.clone()), MeshMaterial3d(part.material.clone()), Transform::IDENTITY)).id();
+        if skinned_target.is_none() && part.role == PartRole::Body {
+            skinned_target = Some(e);
+        }
         match part.role {
             PartRole::Body => {
                 look.push_body(e);
@@ -2250,6 +2330,24 @@ pub fn spawn_enemy(
             PartRole::Eye => look.eye_part = e,
             PartRole::Static => {}
         }
+    }
+    if let (Some(skel), Some(mesh_e)) = (&a.skeletons[kind.index()], skinned_target) {
+        let live_skel = crate::enemy_meshes::spawn_skeleton(commands, pivot, mesh_e, skel);
+        // Phase Stalker keeps its glowing electric-violet wrist energy blades attached to
+        // ForearmL/ForearmR so blink-coil and slash telegraphs read unmistakably!
+        if kind == EnemyKind::PhaseStalker && live_skel.joints.len() > crate::enemy_meshes::BONE_FOREARM_R {
+            for (bone, side) in [(crate::enemy_meshes::BONE_FOREARM_L, -1.0f32), (crate::enemy_meshes::BONE_FOREARM_R, 1.0f32)] {
+                commands.spawn((
+                    ChildOf(live_skel.joints[bone]),
+                    Mesh3d(a.cube.clone()),
+                    MeshMaterial3d(a.phase_core.clone()),
+                    Transform::from_xyz(side * 0.14, -0.34, -0.14)
+                        .with_rotation(Quat::from_euler(EulerRot::YXZ, side * 0.12, -0.35, side * 0.18))
+                        .with_scale(Vec3::new(0.035, 0.56, 0.095)),
+                ));
+            }
+        }
+        commands.entity(root).insert(live_skel);
     }
     let mut rig = EnemyRig::default();
     for (slot, model) in rig.pivots.iter_mut().zip(&a.rigs[kind.index()]) {
@@ -2555,6 +2653,7 @@ pub(crate) fn enemy_ai(
     decoys: Query<&GlobalTransform, (With<DecoyHandset>, Without<Enemy>)>,
     (freeze, signal, mods): (Option<Res<crate::dev::DevFreezeAi>>, Res<SignalState>, Res<PlayerModifiers>),
     (mut snapshot, mut fields): (Local<Vec<(Entity, Vec3, f32)>>, Local<Vec<JammerField>>),
+    carriers: Query<&crate::boss::BossState>,
 ) {
     if freeze.is_some() {
         return;
@@ -2633,6 +2732,12 @@ pub(crate) fn enemy_ai(
             continue;
         }
 
+        // Plant the Carrier for the wind-up. Its world-space lanes must
+        // stay where the warning appeared, even if the player dashes.
+        if e.kind == EnemyKind::CarrierDaemon && carriers.get(entity).is_ok_and(|st| st.telegraph > 0.0) {
+            e.velocity = Vec3::ZERO;
+            continue;
+        }
         // Missed Call: a ringing decoy pulls nearby Imps away from the player.
         if let Some(dpos) = decoy_lure(e.kind, pos, decoy) {
             e.alerted = true;
@@ -3917,19 +4022,53 @@ fn sniper_lasers(
     }
 }
 
+/// Drive GPU-skinned enemy skeletons (jaw/mouth, chest muscles, limbs) from
+/// [`EnemyAnimInput`] using a stack pose buffer (zero per-frame heap allocs),
+/// throttling distant (>36 m) enemies to half-rate updates.
+#[allow(clippy::type_complexity)]
+fn animate_skinned_enemies(
+    time: Res<Time>,
+    mut frame: Local<u32>,
+    player: Query<&Transform, (With<Player>, Without<crate::enemy_meshes::SkinnedJoint>)>,
+    enemies: Query<(Entity, &Transform, &Enemy, &crate::enemy_meshes::EnemySkeleton, Option<&crate::boss::BossState>), Without<crate::enemy_meshes::SkinnedJoint>>,
+    mut joints: Query<&mut Transform, With<crate::enemy_meshes::SkinnedJoint>>,
+) {
+    *frame = frame.wrapping_add(1);
+    let t = time.elapsed_secs();
+    let p_pos = player.iter().next().map(|tf| tf.translation);
+    let mut poses = [Transform::IDENTITY; crate::enemy_meshes::MAX_SKIN_BONES];
+    for (ent, etf, e, skel, boss) in &enemies {
+        if let Some(pp) = p_pos
+            && etf.translation.distance_squared(pp) > 36.0 * 36.0
+            && (ent.index().index() ^ *frame) & 1 != 0
+        {
+            continue;
+        }
+        let input = EnemyAnimInput::from_enemy(e, boss, t);
+        let n = crate::enemy_meshes::compute_joint_transforms_into(e.kind, skel.rig_type, &input, &skel.rest_local, &mut poses);
+        for (&je, &pose) in skel.joints.iter().zip(&poses[..n]) {
+            if let Ok(mut tf) = joints.get_mut(je) {
+                *tf = pose;
+            }
+        }
+    }
+}
+
 pub struct EnemiesPlugin;
 
 impl Plugin for EnemiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FlowField>()
+            .init_resource::<crate::enemy_meshes::SculptedTextureBank>()
             .add_systems(Startup, create_enemy_assets)
+            .add_systems(Update, crate::enemy_meshes::sync_sculpted_texture_quality)
             .add_systems(
                 Update,
                 spawn_garrison.run_if(resource_exists_and_changed::<LevelGrid>).run_if(crate::trials::not_time_trial).in_set(GameSet::World),
             )
             .add_systems(
                 Update,
-                (update_flow_field, enemy_ai, move_enemy_projectiles, tick_ping_marks, enemy_visuals, sniper_lasers)
+                (update_flow_field, enemy_ai, move_enemy_projectiles, tick_ping_marks, enemy_visuals, animate_skinned_enemies, sniper_lasers)
                     .chain()
                     .in_set(GameSet::Combat)
                     .run_if(resource_exists::<LevelGrid>),

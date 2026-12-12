@@ -29,7 +29,7 @@ use crate::ui_kit::{
 };
 use crate::meta::{
     default_catalog, CarrierContract, CrosshairColor, CrosshairStyle, FeatId, HandsetSkin, LifetimeStats, PlayerProfile, ProfileStore,
-    RunLoadout, RunUnlockSummary, StarterChip, TouchMode, UserSettings, ACTIVE_CATALOG_SIZE, BASE_FOV_RANGE, EFFECT_SCALE_RANGE, GAMEPAD_SENS_RANGE,
+    RunLoadout, RunUnlockSummary, StarterChip, TextureQuality, TouchMode, UserSettings, ACTIVE_CATALOG_SIZE, BASE_FOV_RANGE, EFFECT_SCALE_RANGE, GAMEPAD_SENS_RANGE,
     MOUSE_SENS_RANGE, TOUCH_BUTTON_SCALE_RANGE, TOUCH_OPACITY_RANGE, TOUCH_SENS_RANGE, VOLUME_RANGE,
 };
 use crate::player::PlayerCamera;
@@ -1457,6 +1457,8 @@ pub enum SettingsTarget {
     ResetDefaults,
     /// Touch HUD mode picker (Milestone 37).
     TouchMode(TouchMode),
+    /// Sculpted enemy & weapon texture resolution tier.
+    TextureQuality(TextureQuality),
     /// Settings page tab (navigation, never a settings edit).
     Tab(SettingsTab),
 }
@@ -1543,6 +1545,14 @@ pub fn apply_settings_edit(s: &mut UserSettings, t: SettingsTarget) -> EditOutco
                 EditOutcome::Changed(format!("Touch controls -> {}", m.name()))
             }
         }
+        SettingsTarget::TextureQuality(q) => {
+            if s.texture_quality == q {
+                EditOutcome::Unchanged(format!("Texture quality already {}", q.name()))
+            } else {
+                s.texture_quality = q;
+                EditOutcome::Changed(format!("Texture quality -> {}", q.name()))
+            }
+        }
         SettingsTarget::Tab(t) => EditOutcome::Unchanged(format!("{} page", t.label())),
         SettingsTarget::ResetDefaults => {
             if *s == UserSettings::default() {
@@ -1613,6 +1623,7 @@ fn control_active(s: &UserSettings, tab: SettingsTab, t: SettingsTarget) -> bool
         SettingsTarget::Style(st) => s.crosshair_style == st,
         SettingsTarget::Color(c) => s.crosshair_color == c,
         SettingsTarget::TouchMode(m) => s.touch_mode == m,
+        SettingsTarget::TextureQuality(q) => s.texture_quality == q,
         SettingsTarget::Tab(x) => x == tab,
         SettingsTarget::Down(_) | SettingsTarget::Up(_) | SettingsTarget::ResetDefaults => false,
     }
@@ -1624,7 +1635,7 @@ fn control_look(t: SettingsTarget, active: bool, hovered: bool) -> (Color, Color
         SettingsTarget::ResetDefaults => PUNK_RED,
         SettingsTarget::Toggle(SettingToggle::Mute) => PUNK_RED,
         SettingsTarget::Toggle(_) => ACID_GREEN,
-        SettingsTarget::Style(_) | SettingsTarget::Tab(_) => ARC_CYAN,
+        SettingsTarget::Style(_) | SettingsTarget::Tab(_) | SettingsTarget::TextureQuality(_) => ARC_CYAN,
         SettingsTarget::TouchMode(_) => ACID_GREEN,
         SettingsTarget::Color(c) => c.color().with_alpha(1.0),
         SettingsTarget::Down(_) | SettingsTarget::Up(_) => HAZARD_YELLOW,
@@ -1655,6 +1666,8 @@ pub enum SettingsRow {
     Back,
     /// Touch HUD mode picker (AUTO / ON / OFF).
     TouchMode,
+    /// Texture resolution picker (LOW / MEDIUM / HIGH).
+    TextureQuality,
 }
 
 /// Controller order: the left column top to bottom, then the right column,
@@ -1680,8 +1693,12 @@ pub const SETTINGS_ROWS: [SettingsRow; 17] = [
 ];
 
 /// Controller order of the GRAPHICS page.
-pub const GRAPHICS_SETTINGS_ROWS: [SettingsRow; 3] =
-    [SettingsRow::Toggle(SettingToggle::BakedLighting), SettingsRow::Reset, SettingsRow::Back];
+pub const GRAPHICS_SETTINGS_ROWS: [SettingsRow; 4] = [
+    SettingsRow::Toggle(SettingToggle::BakedLighting),
+    SettingsRow::TextureQuality,
+    SettingsRow::Reset,
+    SettingsRow::Back,
+];
 
 /// Controller order of the TOUCH CONTROLS page.
 pub const TOUCH_SETTINGS_ROWS: [SettingsRow; 8] = [
@@ -1735,6 +1752,7 @@ pub fn settings_pad_edit(row: SettingsRow, dx: i32, confirm: bool, s: &UserSetti
         SettingsRow::Style => Edit(SettingsTarget::Style(cycle(&CrosshairStyle::ALL, s.crosshair_style, step))),
         SettingsRow::Color => Edit(SettingsTarget::Color(cycle(&CrosshairColor::ALL, s.crosshair_color, step))),
         SettingsRow::TouchMode => Edit(SettingsTarget::TouchMode(cycle(&TouchMode::ALL, s.touch_mode, step))),
+        SettingsRow::TextureQuality => Edit(SettingsTarget::TextureQuality(cycle(&TextureQuality::ALL, s.texture_quality, step))),
         SettingsRow::Reset if confirm => Edit(SettingsTarget::ResetDefaults),
         SettingsRow::Back if confirm => Back,
         SettingsRow::Reset | SettingsRow::Back => return None,
@@ -2319,7 +2337,14 @@ pub const BAKED_LIGHTING_NOTES: [&str; 4] = [
     if cfg!(target_arch = "wasm32") { "Not available in the browser build." } else { "Off: live lamps without shadows. Ray tracing replaces both." },
 ];
 
-/// GRAPHICS page: lighting.
+/// What the GRAPHICS page says about texture quality tiers.
+pub const TEXTURE_QUALITY_NOTES: [&str; 3] = [
+    "Controls sculpted enemy & weapon texture detail (applied live):",
+    "LOW = 256 px enemies / 512 px weapons; MEDIUM = 512 px heavies;",
+    "HIGH = full 512 px enemies / up to 2048 px weapons with mipmaps.",
+];
+
+/// GRAPHICS page: lighting + texture detail.
 fn build_graphics_settings_page(commands: &mut Commands, split: Entity, s: &UserSettings) {
     let (lighting, _) = section_crate(commands, split, "LIGHTING", ARC_CYAN, Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() });
     toggle_row(commands, lighting, SettingToggle::BakedLighting, "lamp shadows, bounce light + AO", s);
@@ -2340,6 +2365,32 @@ fn build_graphics_settings_page(commands: &mut Commands, split: Entity, s: &User
         .id();
     for line in BAKED_LIGHTING_NOTES {
         commands.spawn((ChildOf(well), text(line, 14.0, BONE_TEXT.with_alpha(0.8))));
+    }
+
+    let (textures, _) = section_crate(commands, split, "TEXTURES", HAZARD_YELLOW, Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() });
+    let tex_row = setting_row(commands, textures, ARC_CYAN.with_alpha(0.8), SettingsRow::TextureQuality);
+    setting_name(commands, tex_row, "TEXTURE QUALITY", "sculpted model detail tier");
+    let (font, pad) = GENERAL_ROWS.switch;
+    for q in TextureQuality::ALL {
+        settings_button(commands, tex_row, SettingsTarget::TextureQuality(q), q.name(), font, pad);
+    }
+    let tex_well = commands
+        .spawn((
+            ChildOf(textures),
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            inset_border(),
+            BackgroundColor(INK_BLACK.with_alpha(0.6)),
+        ))
+        .id();
+    for line in TEXTURE_QUALITY_NOTES {
+        commands.spawn((ChildOf(tex_well), text(line, 14.0, BONE_TEXT.with_alpha(0.8))));
     }
 }
 
@@ -2828,5 +2879,15 @@ mod tests {
         assert!(matches!(apply_settings_edit(&mut s, SettingsTarget::Toggle(SettingToggle::BakedLighting)), EditOutcome::Changed(_)));
         assert!(!s.baked_lighting);
         assert_eq!(page_row_index(row), 0);
+
+        // TextureQuality sits right below BakedLighting on the Graphics page.
+        assert_eq!(s.texture_quality, TextureQuality::High);
+        let q_row = SettingsRow::TextureQuality;
+        assert_eq!(SettingsTab::Graphics.rows()[1], q_row);
+        assert_eq!(page_row_index(q_row), 1);
+        assert_eq!(settings_pad_edit(q_row, -1, false, &s), Some(Edit(SettingsTarget::TextureQuality(TextureQuality::Medium))));
+        assert!(matches!(apply_settings_edit(&mut s, SettingsTarget::TextureQuality(TextureQuality::Low)), EditOutcome::Changed(_)));
+        assert_eq!(s.texture_quality, TextureQuality::Low);
+        assert!(control_active(&s, SettingsTab::Graphics, SettingsTarget::TextureQuality(TextureQuality::Low)));
     }
 }
