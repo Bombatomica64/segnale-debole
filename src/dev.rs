@@ -1,5 +1,6 @@
 //! Developer hooks driven by environment variables (no effect when unset):
 //! - `SEGNALE_AUTOSTART=1`: skip the main menu and start a run immediately.
+//! - `SEGNALE_SHIELD_SHOTS=<dir>`: jump to the Carrier and capture the field, pylon and charge.
 //! - `SEGNALE_SHOTS=<dir>`: (implies autostart) capture `spawn.png`, then
 //!   capture a zero-bar Ping (`trace.png`), teleport near the Signal Tower and capture `tower.png`, the Milestone 30
 //!   wall-flush telecom props (`props.png`) and the Atrium relay dish crown
@@ -255,12 +256,14 @@ impl Plugin for DevPlugin {
             app.insert_resource(MetaShots { dir, stage: 0, timer: 0.0 }).add_systems(Update, meta_shots_tour.after(GameSet::Ui));
             return;
         }
-        let shots = std::env::var("SEGNALE_SHOTS").ok();
+        let shield = std::env::var("SEGNALE_SHIELD_SHOTS").ok();
+        let stage = if shield.is_some() { 20 } else { 0 };
+        let shots = shield.or_else(|| std::env::var("SEGNALE_SHOTS").ok());
         let autostart = shots.is_some() || std::env::var("SEGNALE_AUTOSTART").is_ok_and(|v| v == "1");
         if !autostart {
             return;
         }
-        app.insert_resource(DevConfig { autostart, shots, timer: 0.0, stage: 0 })
+        app.insert_resource(DevConfig { autostart, shots, timer: 0.0, stage })
             .add_systems(Update, autostart_run.run_if(in_state(AppState::MainMenu)))
             .add_systems(Update, screenshot_tour.after(GameSet::Ui).run_if(in_state(AppState::Playing)))
             .add_systems(Update, screenshot_store.run_if(in_state(AppState::UpgradeSelect)));
@@ -275,6 +278,9 @@ fn autostart_run(
 ) {
     if cfg.autostart {
         crate::state::start_run(&mut run, &mut mods, &mut next, 1234);
+        if cfg.stage == 20 {
+            run.floor = FINAL_FLOOR;
+        }
     }
 }
 
@@ -291,6 +297,7 @@ fn screenshot_tour(
     mut bosses: Query<(Entity, &mut Enemy, &mut BossState)>,
     fx: Res<crate::fx::FxAssets>,
     mut jammers: Query<(&mut crate::level::DemonJammer, &Transform), Without<Player>>,
+    mut pylons: Query<(&mut BossPylon, &Transform), Without<Player>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
@@ -536,22 +543,47 @@ fn screenshot_tour(
             shot(&mut commands, "boss.png");
             cfg.stage = 23;
         }
-        (23, t) if t > 6.0 => {
+        (23, t) if t > 5.5 => {
+            place_at(boss_arena_point(&grid, 1.1, -3.2), boss_arena_point(&grid, 5.0, -3.6).with_y(1.55));
+            cfg.stage = 24;
+        }
+        (24, t) if t > 6.5 => {
+            shot(&mut commands, "pylon.png");
+            cfg.stage = 25;
+        }
+        (25, t) if t > 7.0 => {
+            place_at(boss_arena_point(&grid, 0.0, 0.0), boss_arena_point(&grid, 14.0, 1.0).with_y(3.2));
+            cfg.stage = 26;
+        }
+        (26, t) if t > 8.0 => {
             commands.remove_resource::<DevFreezeAi>();
             if let Ok((_, mut e, mut st)) = bosses.single_mut() {
                 e.alerted = true;
                 st.attack_timer = 0.0;
             }
-            cfg.stage = 24;
+            cfg.stage = 27;
         }
-        (24, t) if t > 10.0 || bosses.single().is_ok_and(|(_, _, st)| (0.01..0.2).contains(&st.telegraph)) => {
+        (27, t) if t > 12.0 || bosses.single().is_ok_and(|(_, _, st)| (0.01..0.2).contains(&st.telegraph)) => {
             shot(&mut commands, "windup.png");
             cfg.timer = 0.0;
-            cfg.stage = 25;
+            cfg.stage = 28;
         }
-        (25, t) if t > 1.5 => {
+        (28, t) if t > 1.5 || (t > 0.5 && bosses.single().is_ok_and(|(_, _, st)| st.telegraph <= 0.0)) => {
+            commands.insert_resource(DevFreezeAi);
+            place_at(boss_arena_point(&grid, 1.1, -3.2), boss_arena_point(&grid, 8.0, -2.0).with_y(2.0));
+            if let Some((mut py, _)) = pylons.iter_mut().max_by(|a, b| a.1.translation.x.total_cmp(&b.1.translation.x)) {
+                let hp = py.hp;
+                crate::boss::damage_pylon(&mut py, hp);
+            }
+            cfg.stage = 29;
+        }
+        (29, t) if t > 2.0 => {
+            shot(&mut commands, "last-pylon.png");
+            cfg.stage = 30;
+        }
+        (30, t) if t > 3.0 => {
             exit.write(AppExit::Success);
-            cfg.stage = 26;
+            cfg.stage = 31;
         }
         _ => {}
     }

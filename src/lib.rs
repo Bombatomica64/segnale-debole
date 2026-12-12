@@ -46,6 +46,7 @@ pub mod shader_patch;
 pub mod signal;
 mod relay;
 mod station;
+mod shield;
 pub mod state;
 pub mod style;
 pub mod style_emblem;

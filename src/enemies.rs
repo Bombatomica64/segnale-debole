@@ -16,7 +16,7 @@ use crate::decals::{DecalKind, DecalQueue, DecalRequest};
 use crate::fx::{needle_collar_transform, spawn_burst, spawn_death_gibs, spawn_flash_light, BurstColor, FxAssets, GibMat, HudFeed, ShotShape};
 use crate::apps::spawn_hijack_hotspot;
 use crate::level::{Cell, CullableLight, DemonJammer, LevelEntity, LevelGrid, RampDir, SignalTower, CEILING_HEIGHT};
-use crate::mesh_batch::{MaterialBatches, MeshBatch};
+use crate::mesh_batch::MaterialBatches;
 use crate::physics::{count_wall_occlusions, has_line_of_sight, raycast_grid, resolve_player_movement, sample_floor_height, PLAYER_RADIUS};
 use crate::player::{Player, PLAYER_EYE_HEIGHT};
 use crate::sculpt;
@@ -1001,8 +1001,9 @@ pub struct EnemyAssets {
     pub carrier_core: Handle<StandardMaterial>,
     /// Translucent cyan-violet Signal Shield shell (boss, while shielded).
     pub boss_shield: Handle<StandardMaterial>,
-    /// Faceted geodesic shield shell + 2 tilted containment bands (unit radius).
+    /// Hexagonal containment field (unit radius).
     pub boss_shield_mesh: Handle<Mesh>,
+    pub damaged_shield_mesh: Handle<Mesh>,
     /// Cyan-violet tether beam from a Shield Pylon to the boss.
     pub boss_tether: Handle<StandardMaterial>,
     /// Shield Pylon glowing emitter.
@@ -1407,15 +1408,10 @@ fn create_enemy_assets(
     fiend_ring.emissive = LinearRgba::rgb(1.0, 5.5, 0.4);
     let mut sniper_laser = crate::fx::additive_glow(Color::srgb(1.0, 0.12, 0.12), 0.85);
     sniper_laser.emissive = LinearRgba::rgb(14.0, 0.6, 0.5);
-    // Crisp sci-fi containment barrier: lit additive so the faceted shell and its
-    // bands shade, while the boss's sculpted details stay readable inside.
+    let crystal = images.add(crate::shield::crystal());
     let boss_shield = StandardMaterial {
-        base_color: Color::srgba(0.18, 0.45, 1.0, 0.11),
-        emissive: LinearRgba::rgb(0.28, 0.65, 1.8),
-        perceptual_roughness: 0.2,
+        unlit: true,
         alpha_mode: AlphaMode::Add,
-        cull_mode: None,
-        double_sided: true,
         ..default()
     };
     // Slim saturated electric-cobalt tether (no white-hot washout over the boss).
@@ -1533,15 +1529,7 @@ fn create_enemy_assets(
         }
     });
 
-    // Faceted geodesic shield shell + 2 tilted equatorial containment bands (one mesh).
-    let mut shell = MeshBatch::new();
-    shell.append(&sculpt::ridged_sphere(Vec3::ONE, 8, 12, 0.03, 6.0, true), &Transform::IDENTITY);
-    let band = sculpt::armored_ring(1.02, 0.025, 0.035, 24, true);
-    shell.append(&band, &Transform::from_rotation(rx(0.35)));
-    shell.append(&band, &Transform::from_rotation(rz(-0.35)));
-    // Crisp equatorial orbital ring.
-    shell.append(&sculpt::armored_ring(1.05, 0.035, 0.05, 32, true), &Transform::IDENTITY);
-    let boss_shield_mesh = meshes.add(shell.build().expect("shield shell has triangles"));
+    let boss_shield_mesh = meshes.add(crate::shield::field(false));
 
     let mut a = EnemyAssets {
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
@@ -1586,8 +1574,13 @@ fn create_enemy_assets(
         }),
         boss_shield: materials.add(boss_shield),
         boss_tether: materials.add(boss_tether),
-        pylon_core: materials.add(glow(Color::srgb(0.03, 0.22, 0.72), LinearRgba::rgb(0.05, 0.58, 1.85))),
+        pylon_core: materials.add(StandardMaterial {
+            base_color_texture: Some(crystal.clone()),
+            emissive_texture: Some(crystal),
+            ..glow(Color::srgb(0.03, 0.22, 0.72), LinearRgba::rgb(0.21, 2.45, 4.4))
+        }),
         boss_shield_mesh,
+        damaged_shield_mesh: meshes.add(crate::shield::field(true)),
         looks,
         models: Default::default(),
         rigs: Default::default(),
@@ -1631,52 +1624,51 @@ fn create_enemy_assets(
     commands.insert_resource(a);
 }
 
-/// Shield Pylon: armored relay obelisk + its orbiting ring rig.
+/// A split induction cradle. The crystal sits inside the damage volume,
+/// exposed between the foot and crown from every approach direction.
 fn sculpt_pylon(a: &EnemyAssets) -> (Sculptor, RigBuild) {
-    let (mp, hz, ob, core, horn, bone) = (&a.metal_plate, &a.hazard, &a.obsidian, &a.pylon_core, &a.horn, &a.bone);
-    let id = Quat::IDENTITY;
-    let oct = ry(PI / 8.0);
-    let diag = |k: usize| {
-        let ang = k as f32 * FRAC_PI_2 + PI / 4.0;
-        v3(ang.cos(), 0.0, ang.sin())
-    };
+    let (iron, steel, brass, blue, ice, glass) =
+        (&a.sniper_liner, &a.sniper_ti, &a.baron_gold, &a.pylon_core, &a.caco_iris, &a.phase_obsidian);
     let mut p = Sculptor::default();
-    // Multi-tiered octagonal base + hazard warning collar.
-    p.at(&sculpt::tapered_prism(8, 0.86, 0.76, 0.22, true), mp, v3(0.0, 0.11, 0.0), oct, MID);
-    p.at(&sculpt::tapered_prism(8, 0.66, 0.56, 0.2, true), ob, v3(0.0, 0.32, 0.0), oct, MID);
-    p.at(&sculpt::tapered_prism(8, 0.5, 0.46, 0.12, true), hz, v3(0.0, 0.48, 0.0), oct, MID);
-    // Four sloped armored buttress fins leaning into the shaft.
-    let fin = sculpt::wedge_plate(0.14, 0.8, 0.5, 0.6, 0.35, -0.14);
-    for k in 0..4 {
-        let o = diag(k);
-        p.at(&fin, mp, o * 0.52 + Vec3::Y * 0.62, orient(Vec3::Y, -o), MID);
-    }
-    // Tapered obsidian-iron obelisk: lower shaft, containment cage, upper shaft, emitter cap.
-    p.at(&sculpt::tapered_prism(8, 0.32, 0.27, 0.52, true), ob, v3(0.0, 0.8, 0.0), oct, MID);
-    let collar = sculpt::armored_ring(0.31, 0.06, 0.06, 8, true);
-    p.at(&collar, mp, v3(0.0, 1.06, 0.0), oct, MID);
-    p.at(&collar, mp, v3(0.0, 2.1, 0.0), oct, MID);
-    // Thick beveled armor cage struts (wedged, wider at the collars) + mid clamp bands.
-    let strut = sculpt::wedge_plate(0.13, 1.04, 0.1, 0.72, 0.8, 0.0);
-    let clamp = bbox(0.17, 0.07, 0.13, 0.02);
-    for k in 0..4 {
-        let o = diag(k);
-        p.at(&strut, ob, o * 0.3 + Vec3::Y * 1.58, orient(Vec3::Y, -o), MID);
-        p.at(&clamp, mp, o * 0.31 + Vec3::Y * 1.58, orient(Vec3::Y, -o), MID);
-    }
-    // Deep electric-cobalt faceted crystal core inside the cage.
-    p.at(&sculpt::ridged_sphere(v3(0.2, 0.5, 0.2), 6, 6, 0.0, 0.0, true), core, v3(0.0, 1.58, 0.0), id, MID);
-    p.at(&sculpt::tapered_prism(8, 0.26, 0.2, 0.36, true), ob, v3(0.0, 2.28, 0.0), oct, MID);
-    p.at(&sculpt::tapered_prism(8, 0.22, 0.1, 0.18, true), mp, v3(0.0, 2.55, 0.0), oct, MID);
-    p.at(&gem(0.09), core, v3(0.0, 2.68, 0.0), id, MID);
-    // Crown of four smoothly curved charred spikes with bone tips.
-    for k in 0..4 {
-        let o = diag(k);
-        p.sweep(horn, bone, o * 0.16 + Vec3::Y * 2.56, (0.05, 0.006), [o * 0.12 + Vec3::Y * 0.12, o * 0.3 + Vec3::Y * 0.26, o * 0.24 + Vec3::Y * 0.48], 0.66, MID);
-    }
-    // Orbiting beveled ring (spun in the boss system).
     let mut ring = Sculptor::default();
-    ring.at(&sculpt::armored_ring(0.52, 0.05, 0.07, 16, true), core, Vec3::ZERO, id, MID);
+    let y = |h| Vec3::Y * h;
+    let oct = ry(PI / 8.0);
+    for (h, bottom, top, height, mat) in [
+        (0.10, 0.87, 0.81, 0.20, iron), (0.22, 0.81, 0.79, 0.04, blue),
+        (0.32, 0.80, 0.63, 0.16, steel), (0.47, 0.61, 0.49, 0.14, iron),
+        (0.56, 0.52, 0.54, 0.04, brass), (0.65, 0.55, 0.46, 0.14, glass),
+        (0.76, 0.39, 0.30, 0.08, blue), (0.83, 0.33, 0.20, 0.06, steel),
+        (2.38, 0.20, 0.39, 0.12, steel), (2.47, 0.45, 0.47, 0.06, blue),
+        (2.56, 0.48, 0.35, 0.12, iron), (2.65, 0.33, 0.19, 0.06, brass),
+        (2.73, 0.17, 0.08, 0.12, ice),
+    ] {
+        p.at(&sculpt::tapered_prism(12, bottom, top, height, true), mat, y(h), oct, MID);
+    }
+    // Six facets frame a hot centre. Narrow gaps separate the
+    // individual crystal splinters and let the central current show through.
+    p.limb(ice, y(0.82), y(2.42), (0.077, 0.077), 8, MID);
+    for k in 0..6 {
+        let r = ry(k as f32 * TAU / 6.0);
+        let out = r * Vec3::Z;
+        let at = |radius, h| out * radius + y(h);
+        let waist = at(0.255, 1.65);
+        p.limb(blue, at(0.035, 0.94), waist, (0.012, 0.15), 5, MID);
+        p.limb(blue, waist, at(0.045, 2.27), (0.15, 0.015), 5, MID);
+        p.limb(glass, at(0.11, 1.14), at(0.405, 1.64), (0.018, 0.075), 4, MID);
+        p.limb(glass, at(0.405, 1.64), at(0.13, 2.13), (0.075, 0.012), 4, MID);
+        let lean = r * rx(-0.43);
+        p.at(&bbox(0.23, 0.77, 0.21, 0.045), iron, at(0.61, 0.48), lean, MID);
+        p.at(&bbox(0.15, 0.55, 0.045, 0.018), steel, at(0.717, 0.52), lean, MID);
+        p.at(&bbox(0.07, 0.23, 0.045, 0.012), blue, at(0.755, 0.52), lean, MID);
+        // Segmented transmitter with three orbiting points of light.
+        ring.at(&bbox(0.32, 0.055, 0.086, 0.018), blue, out * 0.56, r, MID);
+        if k % 2 == 0 {
+            p.limb(iron, at(0.41, 2.49), at(0.50, 3.04), (0.115, 0.035), 5, MID);
+            p.limb(ice, at(0.52, 2.55), at(0.54, 2.95), (0.036, 0.014), 5, MID);
+            p.limb(steel, at(0.46, 0.7), at(0.58, 1.32), (0.12, 0.015), 5, MID);
+            ring.at(&gem(0.065), blue, out * 0.56, r, MID);
+        }
+    }
     (p, (RigKind::PylonRing, Transform::from_xyz(0.0, 2.55, 0.0), ring))
 }
 

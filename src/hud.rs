@@ -4215,8 +4215,8 @@ fn update_hud(
             }
             HudText::UplinkLabel => match *ext {
                 ExtractionState::Uploading { boss_hold: true, .. } => {
-                    if boss.as_ref().is_some_and(|h| h.phase.shielded()) {
-                        b.push_str("DESTROY THE SHIELD PYLONS");
+                    if let Some(h) = boss.as_ref().filter(|h| h.phase.shielded()) {
+                        b.push_str(if h.pylons == 1 { "DESTROY THE LAST PYLON" } else { "DESTROY THE SHIELD PYLONS" });
                         COLOR_CYAN
                     } else {
                         b.push_str("KILL THE CARRIER TO EXTRACT");
