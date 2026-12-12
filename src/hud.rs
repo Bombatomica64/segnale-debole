@@ -25,7 +25,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::assets_gen::FloorTheme;
 use crate::audio::{SfxEvent, SfxQueue, UiSfxGate};
-use crate::boss::BossHud;
+use crate::boss::{BossHud, BossPhase};
 use crate::compendium::{apply_custom_label, pick_run_seed, seed_key_char, shareable_code, CustomSeedState};
 use crate::extraction::{ExtractionState, UPLINK_HOLD_SECS};
 use crate::fx::{HudFeed, TOAST_SECONDS};
@@ -2407,9 +2407,9 @@ const BHOP_TAG_HEIGHT: f32 = 24.0;
 pub const HUD_BOTTOM: f32 = 14.0;
 /// Bottom of the interact prompt: clears the vitals cluster and its BHOP stamp.
 pub const PROMPT_BOTTOM: f32 = HUD_BOTTOM + VITALS_HEIGHT + BHOP_TAG_HEIGHT + 8.0;
-const UPLINK_WIDTH: f32 = 440.0;
+const UPLINK_WIDTH: f32 = 348.0;
 /// Width of the Carrier Daemon health bar.
-const BOSS_BAR_WIDTH: f32 = 460.0;
+const BOSS_BAR_WIDTH: f32 = 348.0;
 /// Boss health-bar tick marks at the phase thresholds.
 pub const BOSS_PHASE_TICKS: [f32; 2] = [crate::boss::PHASE2_THRESHOLD, crate::boss::PHASE1_THRESHOLD];
 
@@ -2434,7 +2434,7 @@ pub fn boss_tag_color(hud: &BossHud) -> Color {
     }
 }
 
-/// The label below this line gives the current phase objective.
+/// SOS state for the status model. The boss bar takes priority on screen.
 pub const BOSS_HOLD_STATUS: &str = "SOS HELD  /  99%";
 
 /// Top status line while uploading (boss floors hold at 99%).
@@ -2785,7 +2785,7 @@ pub fn sector_label(floor: u32) -> String {
 enum HudText {
     /// Boss plate header (`THE CARRIER DAEMON`).
     BossName,
-    /// Boss plate phase tag (`PHASE I`, `SHIELDED // 2 PYLONS`...).
+    /// Current phase or the immediate action that unlocks it.
     BossPhase,
     Floor,
     /// Sector theme subtitle (`SECTOR 01 // RUST BUNKER`).
@@ -2824,6 +2824,9 @@ enum HudText {
 /// Every HUD box (background/size/border driven), updated by one query.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 enum HudBox {
+    /// Run stats and navigation yield to the current encounter.
+    Navigation,
+    NotificationStack,
     DamageFlash,
     DeadZoneFrame,
     /// Four thin non-overlapping edge strips for the Dead Zone border (avoids a second full-screen quad).
@@ -2832,8 +2835,6 @@ enum HudBox {
     FloorRail,
     /// Glowing underline of the status line.
     StatusRule,
-    /// Alert hairline above / below the status + uplink block (SOS uplink only).
-    RushRail,
     UplinkPanel,
     UplinkFill,
     /// Carrier Daemon boss bar block (only while a living boss is present).
@@ -2903,31 +2904,6 @@ fn spawn_ticks(commands: &mut Commands, track: Entity) {
         ));
     }
 }
-
-/// Instrument ruler under a bar: a 1px tick every 10%, taller bone ticks at
-/// 0 / 50 / 100%. Lives outside the track, so the fill never hides it.
-fn spawn_ruler(commands: &mut Commands, parent: Entity) {
-    let ruler = commands.spawn((ChildOf(parent), Node { width: Val::Percent(100.0), height: Val::Px(RULER_HEIGHT), ..default() })).id();
-    for n in 0..=10u8 {
-        let major = n % 5 == 0;
-        commands.spawn((
-            ChildOf(ruler),
-            Node {
-                position_type: PositionType::Absolute,
-                // Pin the last tick to the right edge so it never overflows.
-                left: if n == 10 { Val::Auto } else { Val::Percent(n as f32 * 10.0) },
-                right: if n == 10 { Val::Px(0.0) } else { Val::Auto },
-                top: Val::Px(0.0),
-                width: Val::Px(if major { 2.0 } else { 1.0 }),
-                height: Val::Px(if major { RULER_HEIGHT } else { RULER_HEIGHT - 2.0 }),
-                ..default()
-            },
-            BackgroundColor(if major { BONE_TEXT.with_alpha(0.7) } else { ASH_DIM.with_alpha(0.6) }),
-        ));
-    }
-}
-
-const RULER_HEIGHT: f32 = 5.0;
 
 /// Track frame colors: the accent on the left cap, dimmer on the right, ink above and below.
 fn track_border(color: Color) -> BorderColor {
@@ -3292,6 +3268,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
     let strip = commands
         .spawn((
             ChildOf(root),
+            HudBox::Navigation,
             Node { position_type: PositionType::Absolute, left: Val::Px(HUD_GUTTER), top: Val::Px(HUD_TOP), column_gap: Val::Px(9.0), ..default() },
         ))
         .id();
@@ -3327,15 +3304,13 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
             ],
         ))
         .id();
-    commands.spawn((ChildOf(plate), HudText::Circuit, hud_text("", 12.0, COLOR_SIGNAL_GREEN)));
     if run.custom_seed
         && let Some(code) = shareable_code(&run)
     {
         commands.spawn((ChildOf(plate), hud_text(format!("SEED {code}"), 11.0, ARC_CYAN)));
     }
 
-    // Top-center: status line over its glowing underline (+ SOS uplink), boss
-    // bar and alert under it.
+    // The top-center slot is shared across navigation, SOS and boss combat.
     let top = commands
         .spawn((
             ChildOf(root),
@@ -3350,13 +3325,9 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
             },
         ))
         .id();
-    // During the SOS uplink (DEMON RUSH) two alert hairlines clamp the status
-    // line and the uplink gauge.
-    let rush = commands.spawn((ChildOf(top), Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(3.0), ..default() })).id();
-    let rush_rail = || (HudBox::RushRail, accent_bar(Node { display: Display::None, width: Val::Px(UPLINK_WIDTH + 36.0), height: Val::Px(2.0), ..default() }, PUNK_RED));
-    commands.spawn((ChildOf(rush), rush_rail()));
+    // One header at a time: navigation, live SOS progress or the Carrier.
     // The underline overhangs the text by 10 px a side and follows its width.
-    let status = commands.spawn((ChildOf(rush), Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() })).id();
+    let status = commands.spawn((ChildOf(top), HudBox::Navigation, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() })).id();
     commands.spawn((ChildOf(status), HudText::Status, hud_text("SEARCH FOR 5-BAR SIGNAL TOWER", 17.0, COLOR_SIGNAL_AMBER)));
     commands.spawn((
         ChildOf(status),
@@ -3365,21 +3336,16 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
     ));
     let uplink = commands
         .spawn((
-            ChildOf(rush),
+            ChildOf(top),
             HudBox::UplinkPanel,
             Node { display: Display::None, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() },
         ))
         .id();
     commands.spawn((ChildOf(uplink), HudText::UplinkLabel, hud_text("SOS OVERDRIVE  1.25x  0%", 17.0, ACID_GREEN)));
-    let gauge = commands
-        .spawn((ChildOf(uplink), Node { width: Val::Px(UPLINK_WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }))
-        .id();
-    let track = commands.spawn((ChildOf(gauge), bar_track(Val::Percent(100.0), 14.0, ARC_CYAN, Display::Flex))).id();
+    let track = commands.spawn((ChildOf(uplink), bar_track(Val::Px(UPLINK_WIDTH), 10.0, ARC_CYAN, Display::Flex))).id();
     commands.spawn((ChildOf(track), HudBox::UplinkFill, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(COLOR_CYAN)));
-    spawn_ticks(&mut commands, track);
-    spawn_ruler(&mut commands, gauge);
-    commands.spawn((ChildOf(rush), rush_rail()));
-    // Boss bar: under the status / uplink block, above the alert.
+    commands.spawn((ChildOf(uplink), HudText::Circuit, hud_text("", 12.0, COLOR_SIGNAL_GREEN)));
+    // The boss replaces the navigation block for the duration of the fight.
     let boss = commands
         .spawn((ChildOf(top), HudBox::BossPlate, Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }))
         .id();
@@ -3387,56 +3353,29 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
         ChildOf(boss),
         Node { width: Val::Px(BOSS_BAR_WIDTH), justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() },
         children![
-            (HudText::BossName, hud_text(crate::enemies::EnemyKind::CarrierDaemon.name(), 17.0, HAZARD_YELLOW)),
+            (HudText::BossName, hud_text(crate::enemies::EnemyKind::CarrierDaemon.name(), 15.0, BONE_TEXT)),
             (HudText::BossPhase, hud_text("PHASE I", 13.0, PUNK_RED)),
         ],
     ));
     let bgauge = commands
         .spawn((ChildOf(boss), Node { width: Val::Px(BOSS_BAR_WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }))
         .id();
-    let btrack = commands.spawn((ChildOf(bgauge), HudBox::BossTrack, bar_track(Val::Percent(100.0), 13.0, PUNK_RED, Display::Flex))).id();
+    let btrack = commands.spawn((ChildOf(bgauge), HudBox::BossTrack, bar_track(Val::Percent(100.0), 10.0, PUNK_RED, Display::Flex))).id();
     commands.spawn((ChildOf(btrack), HudBox::BossFill, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(PUNK_RED)));
-    // Segment cuts + heavy phase-threshold ticks at 30% / 65%.
-    for n in 1..20 {
-        let pct = n as f32 * 5.0;
-        let major = BOSS_PHASE_TICKS.iter().any(|t| (t * 100.0 - pct).abs() < 0.1);
+    // Only the two actual shield thresholds matter.
+    for fraction in BOSS_PHASE_TICKS {
         commands.spawn((
             ChildOf(btrack),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Percent(pct),
+                left: Val::Percent(fraction * 100.0),
                 top: Val::Px(0.0),
-                width: Val::Px(if major { 3.0 } else { 1.0 }),
+                width: Val::Px(2.0),
                 height: Val::Percent(100.0),
                 margin: UiRect::left(Val::Px(-1.0)),
                 ..default()
             },
-            BackgroundColor(if major { BONE_TEXT.with_alpha(0.9) } else { INK_BLACK.with_alpha(0.7) }),
-        ));
-    }
-    // Ruler under the track: the phase thresholds stay readable on the empty
-    // (dark) part of the bar, where the in-track cuts vanish.
-    let bruler = commands.spawn((ChildOf(bgauge), Node { width: Val::Percent(100.0), height: Val::Px(RULER_HEIGHT), ..default() })).id();
-    for n in 0..=20u8 {
-        let pct = n as f32 * 5.0;
-        let major = BOSS_PHASE_TICKS.iter().any(|t| (t * 100.0 - pct).abs() < 0.1);
-        if !major && n % 2 == 1 {
-            continue;
-        }
-        commands.spawn((
-            ChildOf(bruler),
-            Node {
-                position_type: PositionType::Absolute,
-                left: if n == 20 { Val::Auto } else { Val::Percent(pct) },
-                right: if n == 20 { Val::Px(0.0) } else { Val::Auto },
-                top: Val::Px(0.0),
-                width: Val::Px(if major { 3.0 } else { 1.0 }),
-                height: Val::Px(if major { RULER_HEIGHT } else { RULER_HEIGHT - 2.0 }),
-                margin: UiRect::left(Val::Px(if major { -1.0 } else { 0.0 })),
-                ..default()
-            },
-            BackgroundColor(if major { HAZARD_YELLOW } else { HUD_SUB.with_alpha(0.75) }),
-            hard_shadow(1.0),
+            BackgroundColor(BONE_TEXT.with_alpha(0.9)),
         ));
     }
     commands.spawn((
@@ -3472,7 +3411,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
         .id();
     spawn_split_plate(&mut commands, column);
     let feed = commands
-        .spawn((ChildOf(column), Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(TOAST_GAP), ..default() }))
+        .spawn((ChildOf(column), HudBox::NotificationStack, Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(TOAST_GAP), ..default() }))
         .id();
     for i in 0..TOAST_SLOTS {
         // A frameless callout: shadowed text ending on a glowing pip.
@@ -4121,12 +4060,21 @@ fn update_hud(
         let c: Color = match *slot {
             HudText::BossName => {
                 b.push_str(crate::enemies::EnemyKind::CarrierDaemon.name());
-                HAZARD_YELLOW
+                BONE_TEXT
             }
             HudText::BossPhase => {
-                let h = boss.as_deref().cloned().unwrap_or_default();
-                b.push_str(&h.tag());
-                boss_tag_color(&h)
+                let Some(h) = boss.as_deref().filter(|h| h.active) else { continue };
+                let (label, color) = match h.phase {
+                    BossPhase::Shielded1 | BossPhase::Shielded2 => {
+                        (if h.pylons == 1 { "BREAK LAST PYLON" } else { "BREAK 2 PYLONS" }, ARC_CYAN)
+                    }
+                    _ if matches!(*ext, ExtractionState::Uploading { jammed: true, .. }) => ("KILL JAMMER FIEND", HAZARD_YELLOW),
+                    BossPhase::Phase1 => ("PHASE I", HAZARD_YELLOW),
+                    BossPhase::Phase2 => ("PHASE II", HAZARD_YELLOW),
+                    BossPhase::Overdrive => ("OVERDRIVE", HAZARD_YELLOW),
+                };
+                b.push_str(label);
+                color
             }
             HudText::Floor => {
                 if run.mode == RunMode::TimeTrial {
@@ -4169,7 +4117,9 @@ fn update_hud(
                 COLOR_SIGNAL_GREEN
             }
             HudText::LoadoutChip => {
-                b.push_str(chip_tag);
+                if loadout.chip != crate::meta::StarterChip::StockUac || loadout.contract_count() > 0 {
+                    b.push_str(chip_tag);
+                }
                 if loadout.chip == crate::meta::StarterChip::StockUac { HUD_SUB } else { COLOR_CYAN }
             }
             HudText::LoadoutContracts => {
@@ -4198,13 +4148,14 @@ fn update_hud(
                     }
                     COLOR_SIGNAL_GREEN.with_alpha(a)
                 }
-                ExtractionState::Uploading { .. } if apps.backfeed > 0 && apps.ping_cooldown <= 0.0 => {
+                ExtractionState::Uploading { .. } if apps.backfeed > 0 && apps.ping_cooldown <= 0.0
+                    && (apps.catch_ready || !boss.as_deref().is_some_and(|h| h.active)) => {
                     let key = mode.pick3("[RMB]", "[LT]", "[PING]");
                     if apps.catch_ready {
                         let _ = write!(b, "{key} CATCH NOW");
                         COLOR_SIGNAL_GREEN
                     } else {
-                        let _ = write!(b, "BACKFEED  /  {key}  x{}", apps.backfeed);
+                        let _ = write!(b, "{key} BACKFEED  x{}", apps.backfeed);
                         HUD_SUB
                     }
                 }
@@ -4228,15 +4179,6 @@ fn update_hud(
                 INK_BLACK
             }
             HudText::UplinkLabel => match *ext {
-                ExtractionState::Uploading { boss_hold: true, .. } => {
-                    if let Some(h) = boss.as_ref().filter(|h| h.phase.shielded()) {
-                        b.push_str(if h.pylons == 1 { "DESTROY THE LAST PYLON" } else { "DESTROY THE SHIELD PYLONS" });
-                        COLOR_CYAN
-                    } else {
-                        b.push_str("KILL THE CARRIER TO EXTRACT");
-                        COLOR_SIGNAL_AMBER
-                    }
-                }
                 ExtractionState::Uploading { progress, jammed: true, .. } => {
                     let _ = write!(b, "UPLINK JAMMED! KILL THE JAMMER FIEND  {:.0}%", progress * 100.0);
                     COLOR_SIGNAL_RED.with_alpha(if (t * 10.0).sin() > 0.0 { 1.0 } else { 0.4 })
@@ -4405,6 +4347,7 @@ fn update_hud_boxes(
     let Ok(p) = players.single() else { return };
     let (status, _, status_color) = status_line(&run, &trial, &ext, &signal);
     let uploading = matches!(*ext, ExtractionState::Uploading { .. });
+    let fighting = boss.as_deref().is_some_and(|h| h.active);
     let critical = hp_band(fraction(p.hp, p.max_hp)) == HpBand::Critical;
     let shotgun = ws.current == Weapon::Shotgun;
     let (cur, max) = ammo(p, ws.current);
@@ -4453,13 +4396,8 @@ fn update_hud_boxes(
                 set_rail(&mut bg, &mut shadow, flash(status_color.with_alpha(look.alpha), pulse.status));
                 set_ui(&mut ui, pop_transform(Vec2::new(look.scale_x, 1.0), Vec2::ZERO));
             }
-            HudBox::RushRail => {
-                set_display(&mut node, uploading);
-                if uploading {
-                    set_rail(&mut bg, &mut shadow, PUNK_RED.with_alpha(status_rule_look(status, t, 0.0).alpha));
-                }
-            }
-            HudBox::UplinkPanel => set_display(&mut node, uploading),
+            HudBox::Navigation => set_display(&mut node, !fighting && !uploading),
+            HudBox::UplinkPanel => set_display(&mut node, uploading && !fighting),
             HudBox::UplinkFill => {
                 if let ExtractionState::Uploading { progress, jammed, rate, .. } = *ext {
                     set_width_pct(&mut node, progress * 100.0);
@@ -4471,8 +4409,9 @@ fn update_hud_boxes(
                     set_bg(&mut bg, c);
                 }
             }
-            HudBox::AlertPanel => set_display(&mut node, feed.alert.is_some()),
-            HudBox::BossPlate => set_display(&mut node, boss.as_deref().is_some_and(|h| h.active)),
+            HudBox::NotificationStack => set_display(&mut node, !fighting),
+            HudBox::AlertPanel => set_display(&mut node, !fighting && feed.alert.is_some()),
+            HudBox::BossPlate => set_display(&mut node, fighting),
             HudBox::BossTrack => {
                 if let Some(h) = boss.as_deref().filter(|h| h.active) {
                     set_border(track_border(boss_tag_color(h)));
@@ -5345,14 +5284,14 @@ mod tests {
                     assert_eq!(node.border, UiRect::default(), "slot tab");
                 }
                 // Every accent rail glows: a halo over an ink edge.
-                HudBox::FloorRail | HudBox::StatusRule | HudBox::RushRail | HudBox::ToastPip(_) | HudBox::HpTrack => {
+                HudBox::FloorRail | HudBox::StatusRule | HudBox::ToastPip(_) | HudBox::HpTrack => {
                     rails += 1;
                     assert_eq!(shadow.map(|s| s.0.len()), Some(2), "{b:?}");
                 }
                 _ => {}
             }
         }
-        assert_eq!((rails, toasts), (5 + TOAST_SLOTS as usize, TOAST_SLOTS as usize));
+        assert_eq!((rails, toasts), (3 + TOAST_SLOTS as usize, TOAST_SLOTS as usize));
         let mut rule = world.query_filtered::<(&Node, &BoxShadow), With<SplitRule>>();
         assert_eq!(rule.single(&world).unwrap().0.height, Val::Px(2.0));
 
