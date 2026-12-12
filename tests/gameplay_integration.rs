@@ -1747,6 +1747,23 @@ fn ui_texts(app: &mut App) -> Vec<String> {
     q.iter(app.world()).map(|t| t.0.clone()).collect()
 }
 
+// Headless UI has no layout pass. Follow the parent chain so inactive panels
+// with retained Text components don't count as on-screen instructions.
+fn displayed_texts(app: &mut App) -> Vec<String> {
+    let mut labels = app.world_mut().query::<(Entity, &Text)>();
+    let world = app.world();
+    labels.iter(world).filter_map(|(mut entity, text)| {
+        loop {
+            if world.get::<Node>(entity).is_some_and(|node| node.display == Display::None) {
+                return None;
+            }
+            let Some(parent) = world.get::<ChildOf>(entity) else { break };
+            entity = parent.parent();
+        }
+        Some(text.0.clone())
+    }).collect()
+}
+
 fn edit(app: &mut App, t: MetaTarget) -> EditOutcome {
     app.world_mut().run_system_once(move |mut store: ResMut<ProfileStore>| commit_meta_edit(&mut store, t)).unwrap()
 }
@@ -3102,12 +3119,11 @@ fn endless_overdrive_continues_past_victory_and_records_once() {
                 *progress = 0.995;
             }
             step(&mut app, 3);
-            let texts = ui_texts(&mut app);
-            assert!(texts.iter().any(|t| t == "THE CARRIER DAEMON"), "boss plate header");
-            assert!(texts.iter().any(|t| t == "PHASE I"), "boss phase tag");
-            assert!(texts.iter().any(|t| t == "KILL THE CARRIER TO EXTRACT"));
-            assert!(texts.iter().any(|t| t == "SOS HELD  /  99%"), "hold status: {texts:?}");
-            assert!(texts.iter().any(|t| t == "UPLINK HELD AT 99% // KILL THE CARRIER DAEMON TO EXTRACT"), "hold banner: {texts:?}");
+            assert!(matches!(extraction(&app), ExtractionState::Uploading { boss_hold: true, .. }));
+            let texts = displayed_texts(&mut app);
+            assert!(texts.iter().any(|t| t == "THE CARRIER DAEMON"));
+            assert!(texts.iter().any(|t| t == "PHASE I"));
+            assert!(!texts.iter().any(|t| t.contains("99%") || t.contains("TO EXTRACT") || t.starts_with("FLOOR ")), "{texts:?}");
         }
         fast_clear_floor(&mut app);
         if floor < FINAL_FLOOR {
@@ -4535,4 +4551,32 @@ fn carrier_shatter_moves_projectile_cover_from_west_to_north() {
     step(&mut app, FPS);
     assert_eq!(boss_phase(&app, boss), BossPhase::Phase2);
     assert_eq!(probe(&mut app), [true, false]);
+}
+
+#[test]
+fn carrier_hud_replaces_navigation_and_restores_upload_after_the_fight() {
+    let mut app = build_menu_app(None);
+    begin_run(&mut app, 2026);
+    jump_to_floor(&mut app, FINAL_FLOOR);
+    godmode(&mut app);
+    despawn_all_enemies(&mut app);
+    assert!(displayed_texts(&mut app).iter().any(|t| t == "FLOOR 5/5"));
+    trigger_uplink(&mut app);
+    let boss = carrier(&mut app).unwrap();
+    damage_enemy(&mut app.world_mut().get_mut::<Enemy>(boss).unwrap(), 5000.0, false, &PlayerModifiers::default());
+    step(&mut app, FPS);
+    for expected in ["BREAK 2 PYLONS", "BREAK LAST PYLON", "PHASE II"] {
+        let texts = displayed_texts(&mut app);
+        assert!(texts.iter().any(|t| t == expected), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("FLOOR ") || t.contains("SHIELD") || t.contains("SOS ") || t.contains("GREEN DOMES")), "{texts:?}");
+        if let Some(id) = living_pylons(&mut app).first() {
+            app.world_mut().get_mut::<BossPylon>(*id).unwrap().hp = 0.0;
+            step(&mut app, 3);
+        }
+    }
+    app.world_mut().despawn(boss);
+    step(&mut app, 3);
+    let texts = displayed_texts(&mut app);
+    assert!(!texts.iter().any(|t| t == "THE CARRIER DAEMON"));
+    assert!(texts.iter().any(|t| t.contains("1.25x")), "{texts:?}");
 }
