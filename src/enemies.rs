@@ -3119,6 +3119,7 @@ pub fn segment_point_distance(a: Vec3, b: Vec3, p: Vec3) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn move_enemy_projectiles(
+    circuit: Option<Res<crate::circuit::Circuit>>,
     mut commands: Commands,
     time: Res<Time>,
     grid: Res<LevelGrid>,
@@ -3140,7 +3141,9 @@ pub(crate) fn move_enemy_projectiles(
         // Clip the player sweep at the first terrain hit so fast rail/boss
         // bolts can never damage the player through solid cover.
         let wall_hit = raycast_grid(&grid, from, step, step.length());
-        let clip_to = wall_hit.map_or(to, |h| h.point);
+        let ground = wall_hit.map_or(to, |h| h.point);
+        let shield = circuit.as_ref().and_then(|c| c.intercept(from, ground));
+        let clip_to = shield.unwrap_or(ground);
         let hit_player = [0.3f32, 0.9, 1.5].iter().any(|h| segment_point_distance(from, clip_to, pfeet + Vec3::Y * *h) < p.radius + PLAYER_RADIUS);
         if hit_player {
             let hurt = player.invuln_timer <= 0.0;
@@ -3150,6 +3153,11 @@ pub(crate) fn move_enemy_projectiles(
                 sfx.play(SfxEvent::Hurt);
             }
             spawn_burst(&mut commands, &fx, clip_to, p.color, 6, 4.0, 0.12);
+            commands.entity(e).try_despawn();
+            continue;
+        }
+        if let Some(point) = shield {
+            spawn_burst(&mut commands, &fx, point, BurstColor::Green, 5, 3.0, 0.1);
             commands.entity(e).try_despawn();
             continue;
         }

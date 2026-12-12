@@ -1,13 +1,13 @@
 //! Developer hooks driven by environment variables (no effect when unset):
 //! - `SEGNALE_AUTOSTART=1`: skip the main menu and start a run immediately.
-//! - `SEGNALE_SHIELD_SHOTS=<dir>`: jump to the Carrier and capture the field, pylon and charge.
+//! - `SEGNALE_SHIELD_SHOTS=<dir>`: jump to the Carrier and capture its shield, charge and shifting cover.
 //! - `SEGNALE_SHOTS=<dir>`: (implies autostart) capture `spawn.png`, then
 //!   capture a zero-bar Ping (`trace.png`), teleport near the Signal Tower and capture `tower.png`, the Milestone 30
 //!   wall-flush telecom props (`props.png`) and the Atrium relay dish crown
 //!   (`atrium_dish.png`), then a jammer
-//!   (`jammer.png`), SOS (`uplink.png`), Backfeed (`backfeed.png`), a staged firefight with
+//!   (`jammer.png`), SOS (`uplink.png`), Backfeed (`catch.png`, `backfeed.png`), a staged firefight with
 //!   all four demons and the dual-wield viewmodels (`combat.png`), and finally
-//!   the App Store (`upgrades.png`), sectors 2–4 (`sector-N.png`) and the Floor 5
+//!   the App Store (`upgrades.png`), sectors 2–4 (`sector-N.png`, `pad-N.png`) and the Floor 5
 //!   boss arena for `boss.png` (shielded Carrier Daemon + 2 Shield Pylons, a
 //!   Phase Stalker and a Relay Sniper, Signal-Mortar in hand, boss plate +
 //!   held uplink), then releases AI for the first volley (`windup.png`). Used for headless
@@ -430,6 +430,10 @@ fn screenshot_tour(
                     &mut commands, &fx, start + Vec3::new(x, 1.5, 6.0), -Vec3::Z * 4.0, 8.0, 0.22, crate::fx::BurstColor::Fire,
                 );
             }
+            cfg.stage = 94;
+        }
+        (94, t) if t > 17.3 => {
+            shot(&mut commands, "catch.png");
             apps.force_ping = true;
             cfg.stage = 93;
         }
@@ -487,9 +491,24 @@ fn screenshot_tour(
         }
         (13, t) if t > 3.0 && grid.floor == run.floor => {
             shot(&mut commands, &format!("sector-{}.png", grid.floor));
+            cfg.stage = 15;
+        }
+        (15, t) if t > 3.5 => {
+            *ext = ExtractionState::Uploading {
+                progress: 0.31, duration: 36.0, in_ring: true, rate: 1.25, jammed: false,
+                wave_timer: 999.0, baron_spawned: false, boss_hold: false,
+            };
+            let sites = crate::circuit::sites(&grid);
+            if let Some(&pad) = sites.first() {
+                place_at(pad + Vec3::Z * 5.5, pad + Vec3::Y * 0.8);
+            }
+            cfg.stage = 16;
+        }
+        (16, t) if t > 4.6 => {
+            shot(&mut commands, &format!("pad-{}.png", grid.floor));
             cfg.stage = 14;
         }
-        (14, t) if t > 4.0 => {
+        (14, t) if t > 5.2 => {
             complete_floor(&mut run, &mut next);
             cfg.stage = 12;
         }
@@ -581,7 +600,31 @@ fn screenshot_tour(
             shot(&mut commands, "last-pylon.png");
             cfg.stage = 30;
         }
-        (30, t) if t > 3.0 => {
+        (30, t) if t > 2.6 => {
+            if let Some(&pad) = crate::circuit::sites(&grid).first() {
+                place_at(pad + Vec3::Z * 5.5, pad + Vec3::Y * 0.8);
+            }
+            cfg.stage = 32;
+        }
+        (32, t) if t > 3.6 => {
+            shot(&mut commands, "refuge.png");
+            cfg.stage = 33;
+        }
+        (33, t) if t > 4.6 => {
+            for (mut py, _) in &mut pylons {
+                let hp = py.hp;
+                crate::boss::damage_pylon(&mut py, hp);
+            }
+            if let Some(&pad) = crate::circuit::sites(&grid).get(2) {
+                place_at(pad - Vec3::X * 5.5, pad + Vec3::Y * 0.8);
+            }
+            cfg.stage = 34;
+        }
+        (34, t) if t > 6.8 => {
+            shot(&mut commands, "phase-two.png");
+            cfg.stage = 35;
+        }
+        (35, t) if t > 7.8 => {
             exit.write(AppExit::Success);
             cfg.stage = 31;
         }
