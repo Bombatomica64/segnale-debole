@@ -489,6 +489,16 @@ fn volley(st: &BossState, core: Vec3, mut emit: impl FnMut(BossAttack, Vec3, Vec
     }
 }
 
+/// One luminous bead per outgoing lane. The bead makes the number and
+/// separation of lanes legible even when the fan is seen head-on.
+pub(crate) fn tell_mesh() -> Mesh {
+    let mut batch = crate::mesh_batch::MeshBatch::new();
+    batch.append(&Mesh::from(Cylinder::new(1.0, 1.0)), &Transform::IDENTITY);
+    let bead = Sphere::new(1.0).mesh().uv(10, 6);
+    batch.append(&bead, &Transform::from_xyz(0.0, 0.5, 0.0).with_scale(Vec3::new(3.2, 0.045, 3.2)));
+    batch.build().expect("carrier tell")
+}
+
 #[derive(Component)]
 struct CarrierTell(Entity);
 
@@ -731,7 +741,7 @@ pub fn carrier_daemon_system(
                     volley(&st, core, |attack, from, dir| {
                         let mat = if attack == BossAttack::HellfireBarrage { &fx.gold } else { &fx.cyan_core };
                         commands.spawn((
-                            LevelEntity, CarrierTell(be), Mesh3d(fx.beam.clone()), MeshMaterial3d(mat.clone()),
+                            LevelEntity, CarrierTell(be), Mesh3d(fx.carrier_tell.clone()), MeshMaterial3d(mat.clone()),
                             Transform::from_translation(from + dir * 3.1).with_rotation(Quat::from_rotation_arc(Vec3::Y, dir)),
                         ));
                     });
