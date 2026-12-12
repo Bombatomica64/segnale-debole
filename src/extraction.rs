@@ -719,7 +719,10 @@ pub struct ExtractionPlugin;
 impl Plugin for ExtractionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ExtractionState>()
-            .add_systems(Startup, create_ring_material)
+            .init_resource::<crate::circuit::Circuit>()
+            .add_systems(Update, crate::circuit::setup.run_if(resource_exists_and_changed::<LevelGrid>).in_set(GameSet::World))
+            .add_systems(Update, crate::circuit::update.in_set(GameSet::World).after(crate::circuit::setup).run_if(resource_exists::<LevelGrid>).run_if(crate::trials::not_time_trial))
+            .add_systems(Startup, (create_ring_material, crate::circuit::bake))
             .init_resource::<RushSpawns>()
             .add_systems(Update, reset_extraction.run_if(resource_exists_and_changed::<LevelGrid>).in_set(GameSet::World))
             .add_systems(

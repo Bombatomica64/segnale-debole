@@ -249,9 +249,119 @@ pub(crate) fn sign_material(images: &mut Assets<Image>) -> StandardMaterial {
     }
 }
 
+// The same machinery is visible end-on over the launch lane and in profile
+// on the upper wall bays. All pieces join the existing static material batches.
+fn sector_bay(
+    b: &mut MaterialBatches,
+    theme: &crate::assets_gen::ThemeMaterials,
+    frame: Transform,
+    block: &Mesh,
+    drum: &Mesh,
+    pane: &Mesh,
+) {
+    use crate::assets_gen::FloorTheme::*;
+    let steel = &theme.trim;
+    let light = &theme.accent_emissive;
+    let mut part = |mesh: &Mesh, mat: &Handle<StandardMaterial>, p: Vec3, size: Vec3, tilt: f32| {
+        b.add(
+            mesh,
+            mat,
+            frame.mul_transform(
+                Transform::from_translation(p)
+                    .with_rotation(Quat::from_rotation_z(tilt))
+                    .with_scale(size),
+            ),
+        );
+    };
+    let v = Vec3::new;
+    match theme.theme {
+        RustBunker => (),
+        ToxicCoolant => {
+            // Twin pressure vessels, bright inspection windows, end flanges.
+            for x in [-0.46, 0.46] {
+                part(drum, steel, v(x, 0., 0.), v(0.42, 2.1, 0.42), 0.);
+                // Only the front aperture emits. Leave the sides and caps steel.
+                part(pane, light, v(x, 0., 0.425), v(0.50, 1.44, 1.), 0.);
+                for y in [-0.8, 0., 0.8] {
+                    part(drum, steel, v(x, y, 0.), v(0.50, 0.16, 0.50), 0.);
+                }
+                for dx in [-0.24, 0.24] {
+                    part(block, steel, v(x + dx, 0., 0.37), v(0.10, 1.66, 0.10), 0.);
+                }
+            }
+        }
+        CryoRelay => {
+            // Staggered heat exchanger blades with a luminous leading edge.
+            for i in -3i32..=3 {
+                let h = 2.45 - i.abs() as f32 * 0.36;
+                let x = i as f32 * 0.31;
+                part(block, steel, v(x, 1. - h / 2., 0.), v(0.24, h, 0.72), 0.);
+                part(
+                    pane,
+                    light,
+                    v(x, 0.85 - h / 2., 0.37),
+                    v(0.092, h - 0.37, 0.04),
+                    0.,
+                );
+                part(
+                    block,
+                    &theme.lamp,
+                    v(x, 1. - h, 0.),
+                    v(0.21, 0.07, 0.68),
+                    0.,
+                );
+            }
+        }
+        MagmaFoundry => {
+            part(block, steel, v(0., 0., 0.), v(2.14, 2., 0.71), 0.);
+            part(pane, light, v(0., 0., 0.36), v(1.86, 1.78, 0.06), 0.);
+            for i in -3..=3 {
+                let y = i as f32 * 0.26;
+                for s in [-1., 1.] {
+                    part(
+                        block,
+                        steel,
+                        v(s * 0.46, y, 0.46),
+                        v(0.99, 0.15, 0.17),
+                        s * 0.28,
+                    );
+                }
+            }
+        }
+        ObsidianCore => {
+            for s in [-1., 1.] {
+                for y in [-1., 1.] {
+                    part(
+                        block,
+                        steel,
+                        v(s * 0.53, y * 0.53, 0.),
+                        v(0.32, 1.61, 0.69),
+                        s * y * std::f32::consts::FRAC_PI_4,
+                    );
+                    part(
+                        pane,
+                        light,
+                        v(s * 0.53, y * 0.53, 0.36),
+                        v(0.068, 1.54, 0.05),
+                        s * y * std::f32::consts::FRAC_PI_4,
+                    );
+                }
+            }
+            part(
+                block,
+                light,
+                Vec3::ZERO,
+                Vec3::splat(0.54),
+                std::f32::consts::FRAC_PI_4,
+            );
+        }
+    }
+}
+
 pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
     let theme = a.theme_for_floor(g.floor);
     let block = Mesh::from(Cuboid::default());
+    let drum = crate::sculpt::tapered_prism(12, 1., 1., 1., true);
     let sign = Mesh::from(Rectangle::new(1.0, 1.0));
     let rib = crate::sculpt::beveled_box(Vec3::new(0.48, 2.4, 0.52), 0.065);
     // Bulkhead brackets sit high above the props. Paired running lights at
@@ -263,8 +373,16 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
         let id = f.cell.x * 7 + f.cell.y * 11 + f.side.x;
         if id % 2 == 0 || open {
             let y = if open { 8.12 } else { 4.65 };
-            b.add(&block, &theme.trim, at(0., y, 0.12).with_scale(Vec3::new(3.96, 0.57, 0.26)));
-            b.add(&block, &a.strip, at(0., y - 0.09, 0.263).with_scale(Vec3::new(2.94, 0.085, 0.05)));
+            b.add(
+                &block,
+                &theme.trim,
+                at(0., y, 0.12).with_scale(Vec3::new(3.96, 0.57, 0.26)),
+            );
+            b.add(
+                &block,
+                &a.strip,
+                at(0., y - 0.09, 0.263).with_scale(Vec3::new(2.94, 0.085, 0.05)),
+            );
             for side in [-1., 1.] {
                 b.add(
                     &sign,
@@ -289,7 +407,23 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
             brace.rotation *= Quat::from_rotation_x(0.47);
             b.add(&rib, &theme.trim, brace);
             brace.translation += brace.rotation * Vec3::Z * 0.26;
-            b.add(&block, &theme.lamp, brace.with_scale(Vec3::new(0.11, 1.68, 0.035)));
+            b.add(
+                &block,
+                &theme.lamp,
+                brace.with_scale(Vec3::new(0.11, 1.68, 0.035)),
+            );
+        }
+        if id % 8 == 2
+            && (open || matches!(g.cell(f.cell), crate::level::Cell::Floor { height: 0. }))
+        {
+            sector_bay(
+                b,
+                theme,
+                at(0., if open { 5.4 } else { 5.84 }, 0.12),
+                &block,
+                &drum,
+                &sign,
+            );
         }
         if id % 8 == 3 || (open && id % 4 == 1) {
             let y = if open { 5.1 } else { 4.45 };
@@ -313,13 +447,64 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
     let at = |x, y, z| fr.mul_transform(Transform::from_xyz(x, y, z));
     let lintel = crate::sculpt::beveled_box(Vec3::new(8.0, 1.1, 0.92), 0.12);
     for z in [-9., -21.] {
+        use crate::assets_gen::FloorTheme;
+        if theme.theme != FloorTheme::RustBunker {
+            b.add(&lintel, &theme.trim, at(0., 6.71, z));
+            for s in [-1., 1.] {
+                sector_bay(b, theme, at(s * 2.83, 5.63, z + 0.18), &block, &drum, &sign);
+            }
+            match theme.theme {
+                FloorTheme::ToxicCoolant => {
+                    for y in [5.47, 6.35] {
+                        for (x, w, r, mat) in [
+                            (0., 4.06, 0.285, &theme.trim),
+                            (-0.88, 0.76, 0.295, &theme.accent_emissive),
+                            (0.88, 0.76, 0.295, &theme.accent_emissive),
+                            (0., 0.22, 0.36, &theme.ceiling),
+                            (-1.38, 0.18, 0.36, &theme.ceiling),
+                            (1.38, 0.18, 0.36, &theme.ceiling),
+                        ] {
+                            let mut pipe = at(x, y, z + 0.5);
+                            pipe.rotation *= Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+                            b.add(&drum, mat, pipe.with_scale(Vec3::new(r, w, r)));
+                        }
+                    }
+                }
+                FloorTheme::CryoRelay => {
+                    sector_bay(b, theme, at(0., 6.17, z + 0.42), &block, &drum, &sign);
+                }
+                FloorTheme::MagmaFoundry | FloorTheme::ObsidianCore => {
+                    for s in [-1., 1.] {
+                        let mut strut = at(s * 1.03, 5.91, z + 0.47);
+                        strut.rotation *= Quat::from_rotation_z(s * 0.48);
+                        b.add(
+                            &block,
+                            &theme.trim,
+                            strut.with_scale(Vec3::new(2.42, 0.57, 0.44)),
+                        );
+                        strut.translation += fr.rotation * Vec3::Z * 0.23;
+                        b.add(
+                            &block,
+                            &theme.accent_emissive,
+                            strut.with_scale(Vec3::new(2.32, 0.14, 0.04)),
+                        );
+                    }
+                }
+                FloorTheme::RustBunker => unreachable!(),
+            }
+            continue;
+        }
         b.add(&lintel, &theme.trim, at(0., 6.38, z));
         b.add(
             &block,
             &theme.ceiling,
             at(0., 6.32, z + 0.45).with_scale(Vec3::new(6.7, 0.82, 0.09)),
         );
-        b.add(&sign, &a.badge, at(0., 6.29, z + 0.53).with_scale(Vec3::splat(1.01)));
+        b.add(
+            &sign,
+            &a.badge,
+            at(0., 6.29, z + 0.53).with_scale(Vec3::splat(1.01)),
+        );
         for side in [-1., 1.] {
             b.add(
                 &block,
@@ -330,7 +515,11 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
             bracket.rotation *= Quat::from_rotation_z(side * 0.80);
             b.add(&rib, &theme.trim, bracket);
             bracket.translation += bracket.rotation * Vec3::Z * 0.265;
-            b.add(&block, &theme.accent_emissive, bracket.with_scale(Vec3::new(0.22, 1.8, 0.04)));
+            b.add(
+                &block,
+                &theme.accent_emissive,
+                bracket.with_scale(Vec3::new(0.22, 1.8, 0.04)),
+            );
             b.add(
                 &block,
                 &a.strip,

@@ -4466,9 +4466,12 @@ fn backfeed_spends_one_cell_only_on_a_real_sos_intercept() {
         }
     }).unwrap();
     app.world_mut().resource_mut::<PhoneApps>().ping_cooldown = 0.0;
+    step(&mut app, 1);
+    assert!(app.world().resource::<PhoneApps>().catch_ready);
     bot(&mut app).ping = true;
     step(&mut app, 1);
     assert_eq!(app.world().resource::<PhoneApps>().backfeed, 0);
+    assert!(!app.world().resource::<PhoneApps>().catch_ready);
     assert_eq!(player(&mut app).armor, 25.0);
     assert_eq!(count::<EnemyProjectile>(&mut app), 1);
 }
@@ -4500,4 +4503,36 @@ fn carrier_barrage_commits_before_the_player_sidesteps() {
     assert_eq!(lanes.len(), 5);
     let middle = lanes.iter().copied().sum::<Vec3>().normalize();
     assert!(middle.x.abs() < 0.02 && middle.z > 0.95, "fan followed the dodge: {middle}");
+}
+
+#[test]
+fn carrier_shatter_moves_projectile_cover_from_west_to_north() {
+    let mut app = build_headless_test_app();
+    begin_run(&mut app, 2026);
+    jump_to_floor(&mut app, FINAL_FLOOR);
+    godmode(&mut app);
+    despawn_all_enemies(&mut app);
+    trigger_uplink(&mut app);
+    let boss = carrier(&mut app).unwrap();
+    damage_enemy(&mut app.world_mut().get_mut::<Enemy>(boss).unwrap(), 5000.0, false, &PlayerModifiers::default());
+    step(&mut app, 3);
+    let g = grid(&app);
+    let west = g.cell_center(g.tower + IVec2::new(-2, 1));
+    let north = g.cell_center(g.tower + IVec2::new(-1, -2));
+    let probe = |app: &mut App| {
+        let shots = app.world_mut().run_system_once(move |mut commands: Commands, fx: Res<FxAssets>| {
+            [(west, Vec3::Z), (north, -Vec3::X)].map(|(p, dir)| {
+                spawn_enemy_projectile(&mut commands, &fx, p + Vec3::Y + dir * 2.1, -dir * 30.0, 8.0, 0.1, BurstColor::Fire)
+            })
+        }).unwrap();
+        step(app, 1);
+        shots.map(|e| app.world().get::<EnemyProjectile>(e).is_some())
+    };
+    assert_eq!(probe(&mut app), [false, true]);
+    for id in living_pylons(&mut app) {
+        app.world_mut().get_mut::<BossPylon>(id).unwrap().hp = 0.0;
+    }
+    step(&mut app, FPS);
+    assert_eq!(boss_phase(&app, boss), BossPhase::Phase2);
+    assert_eq!(probe(&mut app), [true, false]);
 }

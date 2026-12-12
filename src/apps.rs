@@ -77,6 +77,7 @@ pub struct PhoneApps {
     /// A fixed jammer yields one pulse for this floor’s SOS.
     pub backfeed: u8,
     pub backfeed_flash: f32,
+    pub catch_ready: bool,
     pub overload_cooldown: f32,
     pub ping_active_timer: f32,
     pub overload_flash_timer: f32,
@@ -290,6 +291,10 @@ pub(crate) fn trace_arrow() -> Mesh {
     mesh.build().expect("trace chevrons")
 }
 
+fn within_backfeed(grid: &LevelGrid, center: Vec3, pos: Vec3) -> bool {
+    pos.distance_squared(center) <= BACKFEED_RADIUS.powi(2) && has_line_of_sight(grid, center, pos)
+}
+
 fn catch_volley(
     commands: &mut Commands,
     grid: &LevelGrid,
@@ -300,7 +305,7 @@ fn catch_volley(
     let mut caught = 0;
     for (entity, tf) in shots {
         let pos = tf.translation;
-        if pos.distance_squared(center) <= BACKFEED_RADIUS.powi(2) && has_line_of_sight(grid, center, pos) {
+        if within_backfeed(grid, center, pos) {
             commands.entity(entity).try_despawn();
             // The work stays bounded even when a late-floor spiral is intercepted.
             if caught < 3 {
@@ -542,7 +547,10 @@ pub(crate) fn phone_apps(
 
     // A normal Ping, offline trace or Missed Call can catch a volley. Only
     // spend a cell on an actual intercept, never just for checking the map.
-    if cast && apps.backfeed > 0 && matches!(*ext, ExtractionState::Uploading { .. }) {
+    let charged = apps.backfeed > 0 && matches!(*ext, ExtractionState::Uploading { .. });
+    apps.catch_ready = charged && !cast && apps.ping_cooldown <= 0.0
+        && shots.iter().any(|(_, tf)| within_backfeed(&grid, center, tf.translation));
+    if cast && charged {
         let caught = catch_volley(&mut commands, &grid, &fx, &shots, center);
         if caught > 0 {
             apps.backfeed -= 1;

@@ -2794,6 +2794,7 @@ enum HudText {
     Stats(u8),
     /// Starter chip label of the run loadout.
     LoadoutChip,
+    Circuit,
     /// Active contract tags (empty without contracts).
     LoadoutContracts,
     Status,
@@ -3326,6 +3327,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
             ],
         ))
         .id();
+    commands.spawn((ChildOf(plate), HudText::Circuit, hud_text("", 12.0, COLOR_SIGNAL_GREEN)));
     if run.custom_seed
         && let Some(code) = shareable_code(&run)
     {
@@ -3350,12 +3352,12 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
         .id();
     // During the SOS uplink (DEMON RUSH) two alert hairlines clamp the status
     // line and the uplink gauge.
-    let rush = commands.spawn((ChildOf(top), Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() })).id();
+    let rush = commands.spawn((ChildOf(top), Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(3.0), ..default() })).id();
     let rush_rail = || (HudBox::RushRail, accent_bar(Node { display: Display::None, width: Val::Px(UPLINK_WIDTH + 36.0), height: Val::Px(2.0), ..default() }, PUNK_RED));
     commands.spawn((ChildOf(rush), rush_rail()));
     // The underline overhangs the text by 10 px a side and follows its width.
     let status = commands.spawn((ChildOf(rush), Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() })).id();
-    commands.spawn((ChildOf(status), HudText::Status, hud_text("SEARCH FOR 5-BAR SIGNAL TOWER", 20.0, COLOR_SIGNAL_AMBER)));
+    commands.spawn((ChildOf(status), HudText::Status, hud_text("SEARCH FOR 5-BAR SIGNAL TOWER", 17.0, COLOR_SIGNAL_AMBER)));
     commands.spawn((
         ChildOf(status),
         HudBox::StatusRule,
@@ -3441,7 +3443,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
         ChildOf(top),
         HudBox::AlertPanel,
         Node { display: Display::None, ..default() },
-        children![(HudText::Alert, hud_text("", 28.0, COLOR_SIGNAL_AMBER))],
+        children![(HudText::Alert, hud_text("", 21.0, COLOR_SIGNAL_AMBER))],
     ));
 
     // Bottom-center prompt (above the vitals cluster).
@@ -4081,6 +4083,7 @@ type LoadoutTags = Option<(String, Option<String>)>;
 
 #[allow(clippy::too_many_arguments)]
 fn update_hud(
+    circuit: Option<Res<crate::circuit::Circuit>>,
     apps: Res<crate::apps::PhoneApps>,
     signal: Res<SignalState>,
     run: Res<RunStats>,
@@ -4159,6 +4162,12 @@ fn update_hud(
                 pose = pop_transform(Vec2::splat(pop_scale(e, 0.2)), Vec2::new(-1.0, 0.0));
                 COLOR_TEXT.mix(if is_trial && i == 1 { &COLOR_SIGNAL_RED } else { &Color::WHITE }, e)
             }
+            HudText::Circuit => {
+                if !is_trial && matches!(*ext, ExtractionState::Uploading { .. }) && let Some(c) = &circuit {
+                    b.push_str(c.hint);
+                }
+                COLOR_SIGNAL_GREEN
+            }
             HudText::LoadoutChip => {
                 b.push_str(chip_tag);
                 if loadout.chip == crate::meta::StarterChip::StockUac { HUD_SUB } else { COLOR_CYAN }
@@ -4177,7 +4186,7 @@ fn update_hud(
                 }
                 // A new line lands with a small pop and a white-hot flash.
                 pose = pop_transform(Vec2::splat(pop_scale(pulse.status, 0.12)), Vec2::ZERO);
-                flash(c, pulse.status)
+                flash(if signal.bars == 0 && !is_trial && matches!(*ext, ExtractionState::Searching { .. }) { HAZARD_YELLOW } else { c }, pulse.status)
             }
             HudText::Prompt => match *ext {
                 _ if is_trial => Color::NONE,
@@ -4191,8 +4200,13 @@ fn update_hud(
                 }
                 ExtractionState::Uploading { .. } if apps.backfeed > 0 && apps.ping_cooldown <= 0.0 => {
                     let key = mode.pick3("[RMB]", "[LT]", "[PING]");
-                    let _ = write!(b, "{key} CATCH SHOTS  x{}", apps.backfeed);
-                    HAZARD_YELLOW
+                    if apps.catch_ready {
+                        let _ = write!(b, "{key} CATCH NOW");
+                        COLOR_SIGNAL_GREEN
+                    } else {
+                        let _ = write!(b, "BACKFEED  /  {key}  x{}", apps.backfeed);
+                        HUD_SUB
+                    }
                 }
                 _ => Color::NONE,
             },
