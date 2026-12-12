@@ -6,6 +6,10 @@ A Doom-style 3D retro boomer-shooter roguelike built in **Rust + Bevy 0.20** for
 
 Mars Research Bunker 7 has gone dark. Your **left hand grips a cracked tactical smartphone** hunting for a signal bar; your **right hand grips a pump shotgun**. Navigate procedural multi-elevation Mars bunkers, smash Demonic Jammers projecting Dead Zones, reach the **5-bar Extraction Signal Tower**, survive the **SOS Countdown Demon Rush**, take down **THE CARRIER DAEMON** on Floor 5, and download firmware upgrades from the **App Store** between floors. Then keep going in **Endless Overdrive**.
 
+## Station 07
+
+At zero bars, press Ping to paint up to five cells of the route in amber. An installed Missed Call drops its decoy instead. Break a fixed jammer to bank a Backfeed charge, up to three per floor. During SOS, Ping as projectiles close in to catch them and repair armor. Empty casts keep the charge. [Design review and native captures](docs/station-07.md)
+
 ## Features
 - **Live diegetic 3D phone OLED:** signal bars, dBm readout, oscilloscope waveform, tower radar, `[RMB] PING` and `[Q] 5G EMP` app tiles, SOS progress and Dead-Zone static, all rendered on the left-hand smartphone.
 - **3-weapon arsenal:** Mars Pump Shotgun (hitscan pellets), UAC Plasma Repeater (3D energy bolts) and the **Signal-Mortar Rocket Launcher** (splash damage plus **Quake-style rocket jumping**). Phone Apps add **Ping Scan**, **5G Overload EMP** and **Airplane Mode Dash**.
@@ -15,14 +19,14 @@ Mars Research Bunker 7 has gone dark. Your **left hand grips a cracked tactical 
 - **Roguelike extraction loop and meta-progression:** SOS countdown rush, orbital extraction beam, **17 App Store upgrades** (12 core, including Doppler Overdrive and Blast Thrusters, plus 5 feat-licensed signature apps) curated into a **12-card active catalog**, **4 Starter Phone OS Chips**, **4 stackable Carrier Contracts**, **4 3D Handset Skins** and **10 Feats**, persisted to JSON. A non-destructive **Jam Demo: Unlock All** toggle is included.
 - **Endless Overdrive mode:** press `E` on the Floor 5 victory screen to keep descending, with themes cycling and Carrier Daemon rematches on floors 10, 15, 20 and so on.
 - **Persistent Settings menu (`O`):** mouse sensitivity, base FOV, speed-FOV and strafe-roll toggles and scales, master volume and mute, crosshair style and color.
-- **100% procedural retro assets and spatial 3D audio:** nearest-neighbor 64×64 textures, sculpted 3D meshes, 31 procedural PCM synth SFX with **3D positional audio** (hear Phase Stalkers blink, Snipers lock on, Jammers hum through walls, surface footsteps on metal catwalks vs Mars regolith, landing thuds, shell-bounce clinks), and a **4-layer adaptive industrial-synth soundtrack** (`--features audio`):
+- **Station art and spatial 3D audio:** mipmapped enamel, basalt, an eclipse over the relay, 31 procedural PCM synth SFX with **3D positional audio** (hear Phase Stalkers blink, Snipers lock on, Jammers hum through walls, surface footsteps on metal catwalks vs Mars regolith, landing thuds, shell-bounce clinks), and a **4-layer adaptive industrial-synth soundtrack** (`--features audio`):
   - **Dead-Zone Drone:** E1 sub-bass, FM shimmer and RF static.
   - **Signal Pulse:** 16th-note E-Phrygian bass, clock-tick hats and radar pings.
   - **Rush Metal:** distorted power-bass riff, kick, snare, 16th hats and lead stabs.
   - **Boss Overdrive (Milestone 20):** relentless 16th-note bass gallop, distorted E-Phrygian Dominant alarm lead and double-kick fills for Carrier Daemon fights.
 
   All four stems are equal-length 132 BPM looping tracks spawned in parallel. They crossfade live with signal strength, the SOS upload, Time Trial, the boss fight (and Overdrive), and menu or pause state.
-- **Sculpted 3D models (Milestone 15):** procedurally sculpted meshes for all 7 demons, the Carrier Daemon and its pylons, and all 3 guns, merged into per-material batches at startup.
+- **Starglade models** ship with the game. Settings → Graphics → Texture Quality controls the seven skinned demons and three viewmodels. Procedural models remain available as a fallback.
 - **3D world architecture (Milestone 16):** baseboards, crown trim, pilasters, overhead trusses and conduits, catwalk girders, flush wall-mounted sector props and animated hazards, baked into the static level batches.
 - **Enemy animation and combat feedback (Milestone 17):** procedural attack animations, directional hit-stagger, pooled floor and wall decals (blood, ichor, scorch marks, plasma burns) and gibs.
 - **Daily Seeded Run, split timer and Time Trial (Milestone 18):**
@@ -53,7 +57,7 @@ Mars Research Bunker 7 has gone dark. Your **left hand grips a cracked tactical 
 - `WASD`: move | `Mouse`: look (`Click` to capture; `Esc` / `P` opens the pause menu)
 - `Space`: jump (hold to bunny hop; `A`/`D` plus mouse turn to air-strafe) | `Shift`: Airplane Mode Dash (`Shift`+`Space` = dash-hop)
 - `LMB`: fire | `1` / `2` / `3` / `Tab` / `Wheel`: Shotgun / Plasma Repeater / Signal-Mortar (fire a rocket at your feet while jumping to rocket jump)
-- `RMB`: **Ping Scan** (1+ bar) | `Q`: **5G Overload EMP** (3+ bars)
+- `RMB`: **Offline Trace** (0 bars) or **Ping Scan** (1+ bar) | `Q`: **5G Overload EMP** (3+ bars)
 - `E`: trigger the SOS Uplink at the 5-bar Signal Tower
 - `1` / `2` / `3` or click: draft a firmware upgrade in the App Store
 - Menus: `Enter` play / deploy / resume | `L` Loadout | `C` Contracts & Feats | `O` Settings (main menu and pause) | `E` continue into **Endless Overdrive** (Floor 5 victory screen) | `Esc` back or pause (`R` restart, `M` main menu while paused)

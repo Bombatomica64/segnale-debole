@@ -2,7 +2,7 @@
 
 > **Game Jam Prompt:** *Segnale debole* (Weak Signal)
 > **Genre:** Classic Doom-Style 3D Retro Boomer Shooter × Roguelike Extraction
-> **Engine:** Rust + Bevy `0.20.1` (full 3D, verticality, ECS, 100% procedural retro assets)
+> **Engine:** Rust + Bevy `0.20.1` (full 3D, verticality, ECS, procedural environments and skinned Starglade models)
 > **Setting:** Classic Doom Sci-Fi Hell — Mars Research Bunker overrun by demons under a blood-red sky
 
 ---
@@ -90,6 +90,8 @@ Displayed in the bottom-left / left-hand FPS viewmodel with a live diegetic scre
 - **Signal Waveform / Proximity Compass** that pulses faster as you face and approach the Signal Tower (and jitters wildly near Jammers).
 - **Active Phone Apps (Signal Ladder):**
   - **`V` / Middle-Click (pad `B`) — PHONE PUNCH (0 bars — always ready, 0.65 s cooldown):** Snappy ULTRAKILL-style left-hand smartphone jab. Priority order: (1) **Parries** up to 3 incoming enemy shots within 4.4 m / 48° back along the crosshair at `max(2.2×, 52 m/s)` as blazing gold `ProjectileKind::Parried` bolts (115 direct / 95 splash, +15 HP, instant Dash reset, 140 Style pts); (2) **Launches** an intact volatile barrel within 3.6 m at 28 m/s (explodes on first impact with full chain reactions and zero self-damage); (3) **Melee slam** (45 dmg, or 65 dmg static-overcharged in 0–1 bar Dead Zones) hitting up to 3 demons in 3.4 m / 40° with heavy knockback, stagger, 0.45 s stun, jammer/pylon damage, and CRT/UPS prop shatter.
+  - **Offline Trace** uses Ping at zero bars to show up to five amber arrows for 2.6 seconds. It gives no sonar, marks or reception. Missed Call takes priority. Time Trial targets the next gate.
+  - **Backfeed** banks one charge per fixed jammer destroyed, capped at three and cleared on floor change. During SOS, any successful Ping intercepts visible hostile projectiles within 12 m if charged. Each catch restores five armor, capped at 25 per cast and at the player's armor limit. A cast that catches nothing only costs cooldown.
   - **Right-Click — PING SCAN (Needs ≥1 bar, 4s cooldown):** Sends out a 3D expanding cyan wireframe/ring sonar pulse. Briefly reveals the Extraction Tower beam, Jammers, and nearby Demons with glowing beacons/markers even through walls! Stronger signal = longer scan radius & duration.
   - **`C` (pad `D-Pad Up`) — CAMERA FLASH STROBE (Needs ≥2 bars, 7.5 s cooldown):** Blinding 16 m / 60° LOS strobe cone from the phone's rear LED that deals 18 flash-burn damage, blinds & stuns demons for 2.6 s (cancelling Relay Sniper lock-ons and Phase Stalker blinks), and vaporizes weak incoming projectiles (`< HEAVY_BOLT_RADIUS`; heavy hellfire survives).
   - **`Q` — 5G OVERLOAD (Needs ≥3 bars, 10s cooldown):** Unleashes an intense 3D electromagnetic shockwave + chain lightning from your phone, dealing heavy damage, stunning demons, and shattering Jammer shields!
@@ -120,7 +122,7 @@ All enemies use bold, readable procedural 3D retro-stylized meshes / billboarded
 4. **Hell Baron (Towering Molten-Gold/Red Heavy):** High-HP boss-tier bruiser that spawns during the SOS Countdown, throwing triple-spread hellfire volleys and charging the Tower pad.
 5. **Phase Stalker (Floor 2+ flanker):** Blinks sideways through 0–1 bar Dead Zones with a glitchy shimmer to flank you.
 6. **Catwalk Relay Sniper (Floor 2+ sentinel):** Perches on catwalks and paints a telegraphed laser lock-on before a rail shot — break line of sight or kill it first.
-7. **THE CARRIER DAEMON (Floor 5 / every 5th Endless floor boss):** Lands in the Signal Atrium when the SOS starts and parks the uplink at 99% until it dies. Phase machine `Phase1 → Shielded1 → Phase2 → Shielded2 → Overdrive`: each Signal Shield is held up by two tethered, destructible pylons; shattering it stuns the boss and drops supplies.
+7. **THE CARRIER DAEMON (Floor 5 / every 5th Endless floor boss):** Plants during the wind-up. Gold lanes show the five-way fan and cyan lanes show the radial pulse. Step off the locked line before release. Lands in the Signal Atrium when the SOS starts and parks the uplink at 99% until it dies. Phase machine `Phase1 → Shielded1 → Phase2 → Shielded2 → Overdrive`: each Signal Shield is held up by two tethered, destructible pylons; shattering it stuns the boss and drops supplies.
 
 ---
 
@@ -137,7 +139,7 @@ Grid-based room-and-corridor labyrinth (`21x21` to `29x29` cells, cell size `4.0
   - **Explosive Server-Rack Barrels:** Shootable racks that detonate with splash damage — chain them into demon packs.
 - **Lived-in Mars Bunker Furniture (Milestone 32, `src/architecture.rs`):** 8 wall-flush archetypes (PC station + swivel chair, 19-inch wall rack, NO SIGNAL box, dual-monitor Ops Console, UAC vending machine, 4-tier supply shelf, triple locker bank + bench rail, signal-research lab bench). Each one stays `<= 0.55 m` off its wall on a straight wall with `>= 1` cell clear of doorways and corners, `>= 2` cells apart, up to `22 + 4 * floor` pieces per floor (limited by available slots). Corner equipment nooks (crates, cable reel, diagnostic beacon) sit `<= 0.72 m` deep in dead 90° corners. Overhead HVAC ducts and cable trays hang at `5.6–6.8 m` in every closed-roof room and corridor (never the open-roof Atrium). Everything is baked into the static per-material batches: zero new materials, no collision, and the 8 m lanes stay fully open. Interactive CRTs and UPS racks are planned first, so their budgets and the chain-reaction pair are always met.
 - **5 Sector Visual Themes:** Floors 1–5 map to *Rust Bunker*, *Toxic Coolant*, *Cryo Relay*, *Magma Foundry* and *Obsidian Core* (sky, fog, lamps, wall/floor tints, hazard-pit glow); Endless floors cycle through them.
-- **100% Procedural Pixel-Art Textures (`64x64`, `ImageSampler::nearest()`):**
+- **Station 07** mixes mipmapped procedural enamel and basalt with the original 64×64 pixel-art set. The suspended relay, infected spines, ground contour, ridgelines and trusses are generated meshes. [Design and visual review](docs/station-07.md)
   - Riveted steel bunker walls with warning stripes & grime
   - Grated metal catwalk floors & Mars regolith rock
   - Glowing crimson/amber tech panels & lava pools
