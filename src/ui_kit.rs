@@ -529,6 +529,8 @@ pub enum ButtonStyle {
     DangerRed,
     /// Secondary caution action: ochre.
     HazardAmber,
+    /// Low-profile navigation with a full focus highlight.
+    Quiet,
     /// Neutral: raw scrap steel.
     ScrapSteel,
 }
@@ -565,6 +567,7 @@ impl PunkButtonColors {
             ButtonStyle::DangerRed => (BLOOD_DARK, PUNK_RED, BONE_TEXT),
             ButtonStyle::HazardAmber => (HAZARD_DARK, HAZARD_YELLOW, HAZARD_YELLOW),
             ButtonStyle::ScrapSteel => (IRON_MID, BONE_TEXT, BONE_TEXT),
+            ButtonStyle::Quiet => (INK_BLACK.with_alpha(0.58), BONE_TEXT, BONE_TEXT),
             ButtonStyle::PrimaryAcid | ButtonStyle::HeroAcid => (ACID_DARK, ACID_GREEN, ACID_GREEN),
         };
         PunkButtonColors {
@@ -601,6 +604,7 @@ pub const HERO_MIN_WIDTH_EM: f32 = 8.0;
 pub fn punk_button(label: &str, action: MenuAction, font: f32, style: ButtonStyle) -> impl Bundle {
     let colors = PunkButtonColors::of(style);
     let hero = style == ButtonStyle::HeroAcid;
+    let quiet = style == ButtonStyle::Quiet;
     (
         MenuButton,
         crate::gamepad::GamepadFocusable,
@@ -608,7 +612,7 @@ pub fn punk_button(label: &str, action: MenuAction, font: f32, style: ButtonStyl
         colors,
         Node {
             padding: UiRect::axes(Val::Px(font * if hero { 1.3 } else { 1.0 }), Val::Px(font * 0.4)),
-            border: plate_rect(if hero { (8.0, 2.0, 2.0, 5.0) } else { (6.0, 1.0, 1.0, 4.0) }),
+            border: plate_rect(if hero { (8.0, 2.0, 2.0, 5.0) } else if quiet { (0.0, 0.0, 0.0, 0.0) } else { (6.0, 1.0, 1.0, 4.0) }),
             // A hero switch keeps its proportions without a keycap (`PLAY` /
             // `BACK` in touch mode, where `[ENTER]` / `[ESC]` are stripped).
             min_width: if hero { Val::Px(font * HERO_MIN_WIDTH_EM) } else { Val::Auto },
@@ -618,7 +622,7 @@ pub fn punk_button(label: &str, action: MenuAction, font: f32, style: ButtonStyl
         },
         colors.border(false),
         BackgroundColor(colors.idle_bg),
-        hard_shadow(if hero { 7.0 } else { 4.0 }),
+        if quiet { BoxShadow::default() } else { hard_shadow(if hero { 7.0 } else { 4.0 }) },
         children![text(label, font, colors.idle_text)],
     )
 }
@@ -815,6 +819,9 @@ pub fn punk_screen_root_tinted(
             visual_box: VisualBox::PaddingBox,
             ..ImageNode::new(t.grunge_bg.clone())
         });
+    }
+    if matches!(state, AppState::MainMenu | AppState::Paused | AppState::Victory | AppState::GameOver | AppState::UpgradeSelect) {
+        return root;
     }
     for (left, label, lamp) in [(true, "UAC-B7 // SEC-07", HAZARD_YELLOW), (false, link.0, link.1)] {
         commands.spawn((

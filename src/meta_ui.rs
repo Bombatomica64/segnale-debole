@@ -432,7 +432,15 @@ fn card_look(state: TargetState, hovered: bool, pulse: f32) -> CardLook {
     let edge = |c: Color| if hovered { BONE_TEXT } else { c };
     let lift = |c: Color| if hovered { c.mix(&STEEL_BORDER, 0.35) } else { c };
     match state {
-        TargetState::Equipped | TargetState::InPool => CardLook {
+        TargetState::InPool => CardLook {
+            status_color: ACID_GREEN,
+            name_color: BONE_TEXT,
+            rail: ACID_GREEN,
+            edge: edge(STEEL_BORDER.with_alpha(0.55)),
+            bg: lift(ACID_DARK.mix(&IRON_MID, 0.65)),
+            tag: solid_tag(ACID_GREEN.mix(&ASH_DIM, 0.4)),
+        },
+        TargetState::Equipped => CardLook {
             status_color: ACID_GREEN,
             name_color: BONE_TEXT,
             rail: ACID_GREEN,

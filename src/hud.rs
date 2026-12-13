@@ -385,7 +385,7 @@ impl Plugin for HudPlugin {
                     update_style_hud,
                     pause_input,
                     debug_skip_floor,
-                    touch_hud_relayout.after(update_style_hud),
+                    touch_hud_relayout.after(update_style_hud).after(track_hud_pulse),
                 )
                     .in_set(GameSet::Ui),
             )
@@ -534,93 +534,63 @@ fn spawn_main_menu(
     // Light scrim: the 3D bunker vista owns the middle of the screen; only
     // the header, the title and the action dock sit on ink.
     let root = punk_screen_root(&mut commands, AppState::MainMenu, tex, INK_BLACK.with_alpha(MENU_ROOT_SCRIM), MENU_BACKDROP_ALPHA);
-    screen_rails(&mut commands, root, tex, 12.0, false);
-
-    // Showcase body: header + title pinned to the top, the action dock to
-    // the bottom, nothing in between but the vista.
-    let body = commands
-        .spawn((
-            ChildOf(root),
-            ShowcaseBody,
-            HiddenByControls,
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                // Top clears the corner chrome stamps (`UAC-B7 // SEC-07`, `RF-LINK`)
-                // of `punk_screen_root`; bottom lifts the telemetry line off the tape.
-                padding: UiRect { left: Val::Px(40.0), right: Val::Px(40.0), top: Val::Px(52.0), bottom: Val::Px(30.0) },
-                ..default()
-            },
-        ))
-        .id();
-    let top = commands
-        .spawn((ChildOf(body), Node { width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() }))
-        .id();
-
-    // Header strip: firmware stamp + the dying 1/5 signal | account (+ JAM DEMO).
-    let header = commands
-        .spawn((ChildOf(top), Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() }))
-        .id();
-    let stamp = commands.spawn((ChildOf(header), Node { column_gap: Val::Px(10.0), align_items: AlignItems::FlexEnd, ..default() })).id();
-    commands.spawn((ChildOf(stamp), stamped_tag(OS_STAMP, STEEL_BORDER, BONE_TEXT, 12.0)));
-    signal_bars(&mut commands, stamp, 1, PUNK_RED, 5.0);
-    commands.spawn((ChildOf(stamp), text("1/5", 12.0, PUNK_RED)));
-    let right = commands.spawn((ChildOf(header), Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default() })).id();
+    // Keep the antenna visible to the right of the navigation.
+    let body = commands.spawn((
+        ChildOf(root), ShowcaseBody, HiddenByControls,
+        Node {
+            width: Val::Percent(100.0), height: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart,
+            justify_content: JustifyContent::SpaceBetween,
+            padding: UiRect::axes(Val::Percent(6.0), Val::Px(54.0)), ..default()
+        },
+    )).id();
+    let top = commands.spawn((ChildOf(body), Node {
+        width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::FlexStart, ..default()
+    })).id();
+    let right = commands.spawn((ChildOf(top), Node {
+        position_type: PositionType::Absolute, right: Val::Px(0.0),
+        column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default()
+    })).id();
     if store.profile.jam_demo_unlock_all {
         commands.spawn((ChildOf(right), MetaBox::JamPill, stamped_tag("JAM DEMO", HAZARD_YELLOW, INK_BLACK, 11.0)));
     }
     spawn_account_pill(&mut commands, right, &lb, &store.profile.callsign);
 
-    // Hero title: the wordmark + one tag line.
-    let hero = commands
-        .spawn((ChildOf(top), Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() }))
-        .id();
-    hero_title(&mut commands, hero, "SEGNALE DEBOLE", 92.0, BONE_TEXT, PUNK_RED);
-    commands.spawn((ChildOf(hero), stamped_tag(MENU_TAGLINE, HAZARD_YELLOW, INK_BLACK, 16.0)));
+    let hero = commands.spawn((ChildOf(top), Node {
+        flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart,
+        row_gap: Val::Px(10.0), ..default()
+    })).id();
+    hero_title(&mut commands, hero, "SEGNALE DEBOLE", 76.0, BONE_TEXT, PUNK_RED);
+    commands.spawn((ChildOf(hero), text(MENU_TAGLINE, 15.0, HAZARD_YELLOW), telemetry_shadow()));
 
-    // Bottom action dock: primary row, then a compact utility strip.
-    let dock = commands
-        .spawn((ChildOf(body), Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(10.0), ..default() }))
-        .id();
-    let primary = commands.spawn((ChildOf(dock), Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default() })).id();
-    commands.spawn((ChildOf(primary), prompt_button(AppState::MainMenu, "PLAY  [ENTER]", MenuAction::StartRun, 26.0, ButtonStyle::HeroAcid), DefaultFocus));
-    // Secondary nav wears one quiet steel treatment: PLAY owns the color.
-    for (label, action) in [
-        ("LOADOUT  [L]", MenuAction::OpenLoadout),
-        ("CONTRACTS  [C]", MenuAction::OpenContractsFeats),
-        ("SETTINGS  [O]", MenuAction::OpenSettings),
-        ("LEADERBOARD  [K]", MenuAction::OpenLeaderboard),
-        ("BESTIARY  [B]", MenuAction::OpenCompendium),
-    ] {
-        commands.spawn((ChildOf(primary), prompt_button(AppState::MainMenu, label, action, 15.0, ButtonStyle::ScrapSteel)));
+    let dock = commands.spawn((ChildOf(body), Node {
+        flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart,
+        row_gap: Val::Px(11.0), ..default()
+    })).id();
+    let row = || Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default() };
+    let modes = commands.spawn((ChildOf(dock), row())).id();
+    commands.spawn((ChildOf(modes), prompt_button(AppState::MainMenu, "PLAY  [ENTER]", MenuAction::StartRun, 25.0, ButtonStyle::HeroAcid), DefaultFocus));
+    for (label, action) in [("DAILY RUN  [D]", MenuAction::StartDaily), ("TIME TRIAL  [T]", MenuAction::StartTimeTrial)] {
+        commands.spawn((ChildOf(modes), prompt_button(AppState::MainMenu, label, action, 16.0, ButtonStyle::ScrapSteel)));
     }
-
-    // Utility strip on one ink rail: alternate modes | run seed | controls.
-    let utility = commands
-        .spawn((
-            ChildOf(dock),
-            Node {
-                column_gap: Val::Px(8.0),
-                align_items: AlignItems::Center,
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                border: plate_rect((3.0, 1.0, 1.0, 1.0)),
-                ..default()
-            },
-            BorderColor { left: ARC_CYAN, ..inset_border() },
-            BackgroundColor(INK_BLACK.with_alpha(0.62)),
-        ))
-        .id();
-    commands.spawn((ChildOf(utility), prompt_button(AppState::MainMenu, "DAILY RUN  [D]", MenuAction::StartDaily, 13.0, ButtonStyle::HazardAmber)));
-    commands.spawn((ChildOf(utility), prompt_button(AppState::MainMenu, "TIME TRIAL  [T]", MenuAction::StartTimeTrial, 13.0, ButtonStyle::PrimaryAcid)));
-    commands.spawn((ChildOf(utility), Node { width: Val::Px(1.0), height: Val::Px(22.0), margin: UiRect::horizontal(Val::Px(4.0)), ..default() }, BackgroundColor(STEEL_BORDER)));
-    commands.spawn((ChildOf(utility), punk_button(&seed_button_label(&seed, *mode), MenuAction::ToggleSeedEdit, 13.0, ButtonStyle::PrimaryAcid)));
-    commands.spawn((ChildOf(utility), punk_button("RND", MenuAction::RollSeed, 13.0, ButtonStyle::ScrapSteel)));
-    commands.spawn((ChildOf(utility), punk_button("CLR", MenuAction::ClearSeed, 13.0, ButtonStyle::ScrapSteel)));
-    commands.spawn((ChildOf(utility), Node { width: Val::Px(1.0), height: Val::Px(22.0), margin: UiRect::horizontal(Val::Px(4.0)), ..default() }, BackgroundColor(STEEL_BORDER)));
-    commands.spawn((ChildOf(utility), prompt_button(AppState::MainMenu, CONTROLS_BUTTON, MenuAction::ToggleControls, 13.0, ButtonStyle::ScrapSteel)));
+    let prepare = commands.spawn((ChildOf(dock), row())).id();
+    for (label, action) in [("LOADOUT  [L]", MenuAction::OpenLoadout), ("CONTRACTS  [C]", MenuAction::OpenContractsFeats)] {
+        commands.spawn((ChildOf(prepare), prompt_button(AppState::MainMenu, label, action, 15.0, ButtonStyle::Quiet)));
+    }
+    commands.spawn((ChildOf(prepare), punk_button(&seed_button_label(&seed, *mode), MenuAction::ToggleSeedEdit, 15.0, ButtonStyle::Quiet)));
+    let editing = commands.spawn((ChildOf(prepare), SeedTools, Node {
+        display: if seed_tools_visible(&seed, *mode) { Display::Flex } else { Display::None }, ..row()
+    })).id();
+    commands.spawn((ChildOf(editing), punk_button("RND", MenuAction::RollSeed, 14.0, ButtonStyle::Quiet)));
+    commands.spawn((ChildOf(editing), punk_button("CLR", MenuAction::ClearSeed, 14.0, ButtonStyle::Quiet)));
+    let tools = commands.spawn((ChildOf(dock), row())).id();
+    for (label, action) in [
+        ("SETTINGS  [O]", MenuAction::OpenSettings), (CONTROLS_BUTTON, MenuAction::ToggleControls),
+        ("LEADERBOARD  [K]", MenuAction::OpenLeaderboard), ("BESTIARY  [B]", MenuAction::OpenCompendium),
+    ] {
+        commands.spawn((ChildOf(tools), prompt_button(AppState::MainMenu, label, action, 15.0, ButtonStyle::Quiet)));
+    }
 
     // One muted telemetry slot: the seed editor / status while active, else
     // today's Daily rules + the Time Trial PB.
@@ -957,6 +927,15 @@ pub fn seed_entry_keys(
     }
 }
 
+#[derive(Component)]
+struct SeedTools;
+
+fn seed_tools_visible(seed: &CustomSeedState, mode: InputMode) -> bool {
+    seed.editing || !seed.code.is_empty() || mode.is_touch() || mode.is_pad()
+}
+
+type SeedAuxFilter = (Or<(With<ModeTelemetry>, With<SeedTools>)>, Without<SeedStatusText>);
+
 /// Keep the SEED switch label, the seed status line and the SHARE SEED
 /// switch in sync with [`CustomSeedState`].
 fn refresh_seed_ui(
@@ -966,7 +945,7 @@ fn refresh_seed_ui(
     buttons: Query<(&MenuAction, &Children)>,
     mut status: Query<(&mut Text, &mut Node), With<SeedStatusText>>,
     mut labels: Query<&mut Text, Without<SeedStatusText>>,
-    mut telemetry: Query<&mut Node, (With<ModeTelemetry>, Without<SeedStatusText>)>,
+    mut telemetry: Query<(&mut Node, Has<SeedTools>), SeedAuxFilter>,
 ) {
     if !seed.is_changed() && !mode.is_changed() {
         return;
@@ -996,10 +975,8 @@ fn refresh_seed_ui(
             node.display = show(on);
         }
     }
-    for mut node in &mut telemetry {
-        if node.display != show(!on) {
-            node.display = show(!on);
-        }
+    for (mut node, tools) in &mut telemetry {
+        set_display(&mut node, if tools { seed_tools_visible(&seed, *mode) } else { !on });
     }
 }
 
@@ -1047,21 +1024,12 @@ pub fn spawn_app_store(
     let tex = tex.as_deref();
     let root = punk_screen_root(&mut commands, AppState::UpgradeSelect, tex, COLOR_STORE_BG, 0.85);
     let phone = terminal_chassis(&mut commands, root, tex, 1120.0, false);
-    commands.spawn((
-        ChildOf(phone),
-        Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() },
-        children![
-            text("UAC-PHONE 5G // HACKED FIRMWARE", 13.0, ACID_GREEN),
-            text("||||| -55 dBm   SOS SENT", 13.0, ACID_GREEN),
-        ],
-    ));
     let title = centered(&mut commands, phone);
-    stencil_title(&mut commands, title, "APP STORE // FIRMWARE", 44.0, BONE_TEXT, PUNK_RED);
+    stencil_title(&mut commands, title, "APP STORE", 44.0, BONE_TEXT, PUNK_RED);
     let sub = centered(&mut commands, phone);
-    commands.spawn((
-        ChildOf(sub),
-        text(format!("Full 5-bar uplink. One download slot unlocked.  Next: SECTOR {} / {}", run.floor, FINAL_FLOOR), 17.0, BONE_TEXT),
-    ));
+    commands.spawn((ChildOf(sub), text(format!("NEXT SECTOR  {} / {}", run.floor, FINAL_FLOOR), 16.0, HAZARD_YELLOW)));
+    let hint = centered(&mut commands, phone);
+    commands.spawn((ChildOf(hint), text(UPGRADE_HINT_KBM, 16.0, BONE_TEXT), DualPrompt::new(UPGRADE_HINT_KBM, UPGRADE_HINT_PAD).with_touch(UPGRADE_HINT_TOUCH)));
     let row = commands
         .spawn((
             ChildOf(phone),
@@ -1123,7 +1091,6 @@ pub fn spawn_app_store(
                 (
                     Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)), column_gap: Val::Px(8.0), align_items: AlignItems::Center, ..default() },
                     children![
-                        (DualPrompt::new(format!("KEY [{}]", i + 1), "").with_touch(""), text(format!("KEY [{}]", i + 1), 11.0, ASH_DIM)),
                         stamped_tag(&tag, tag_bg, INK_BLACK, 12.0)
                     ],
                 ),
@@ -1261,12 +1228,10 @@ pub fn spawn_app_store(
     }
     let foot = centered(&mut commands, phone);
     commands.spawn((ChildOf(foot), text(installed_list(&run), 14.0, ASH_DIM)));
-    let hint = centered(&mut commands, phone);
-    commands.spawn((ChildOf(hint), stamped_tag(UPGRADE_HINT_KBM, HAZARD_YELLOW, INK_BLACK, 13.0), DualPrompt::new(UPGRADE_HINT_KBM, UPGRADE_HINT_PAD).with_touch(UPGRADE_HINT_TOUCH)));
 }
 
-/// App Store footer hint per input mode.
-pub const UPGRADE_HINT_KBM: &str = "CLICK A CARD OR PRESS 1 / 2 / 3";
+/// App Store instructions per input mode.
+pub const UPGRADE_HINT_KBM: &str = "CHOOSE ONE APP";
 pub const UPGRADE_HINT_PAD: &str = "LEFT / RIGHT: CHOOSE  //  A: INSTALL";
 pub const UPGRADE_HINT_TOUCH: &str = "TAP A CARD TO INSTALL";
 
@@ -1393,19 +1358,19 @@ fn no_service_look() -> EndLook {
         title_color: PUNK_RED,
         title_slab: Color::srgb(0.3, 0.03, 0.02),
         flavor: "Connection lost. The bunker keeps your body.",
-        stamp: "0 BARS  //  CARRIER LOST  //  SOS NOT DELIVERED",
+        stamp: "SOS LOST",
         bars: 0,
         bg: Color::srgb(0.05, 0.008, 0.008),
-        backdrop: Color::srgba(1.0, 0.36, 0.3, 0.9),
-        band: (Color::srgba(0.0, 0.0, 0.0, 0.5), Color::srgba(1.0, 0.16, 0.1, 0.2)),
+        backdrop: Color::srgba(1.0, 0.36, 0.3, 0.55),
+        band: (Color::srgba(0.0, 0.0, 0.0, 0.5), Color::srgba(1.0, 0.16, 0.1, 0.09)),
         accent: PUNK_RED,
         tape: Tape::Danger,
         link: "RF-LINK: DEAD",
         apps: ASH_DIM.mix(&BONE_TEXT, 0.35),
         buttons: &[
             (REDEPLOY_BUTTON, MenuAction::RetryRun, ButtonStyle::HeroAcid),
-            ("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::DangerRed),
-            ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::HazardAmber),
+            ("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::Quiet),
+            ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::Quiet),
         ],
     }
 }
@@ -1417,16 +1382,16 @@ fn full_signal_look() -> EndLook {
         title_color: ACID_GREEN,
         title_slab: Color::srgb(0.02, 0.24, 0.1),
         flavor: "SOS received. Orbital extraction confirmed. Bunker 7 sealed.",
-        stamp: "5 BARS  //  UPLINK LOCKED  //  SOS DELIVERED",
+        stamp: "SOS DELIVERED",
         bars: 5,
         bg: Color::srgb(0.006, 0.045, 0.02),
-        backdrop: Color::srgba(0.42, 1.0, 0.58, 0.9),
-        band: (ACID_GREEN.with_alpha(0.1), Color::srgba(0.3, 1.0, 0.5, 0.12)),
+        backdrop: Color::srgba(0.42, 1.0, 0.58, 0.55),
+        band: (ACID_GREEN.with_alpha(0.1), Color::srgba(0.3, 1.0, 0.5, 0.06)),
         accent: ACID_GREEN,
         tape: Tape::Signal,
         link: "RF-LINK: LOCKED",
         apps: ACID_GREEN,
-        buttons: &[("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::HeroAcid), ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::HazardAmber)],
+        buttons: &[("MAIN MENU  [ENTER]", MenuAction::BackToMenu, ButtonStyle::HeroAcid), ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::Quiet)],
     }
 }
 
@@ -1454,7 +1419,7 @@ fn spawn_end_screen(
     // title so the stack still clears both tape rails at 720p.
     let show_splits = split_timer_visible(&store.profile.settings, run.mode);
     let root = punk_screen_root_tinted(commands, state, tex, look.bg, look.backdrop, (look.link, look.accent));
-    screen_rails(commands, root, tex, 16.0, look.tape);
+    screen_rails(commands, root, tex, 6.0, look.tape);
 
     // Title band: RF static edge to edge, hairline accent rules.
     let band = commands
@@ -1710,7 +1675,7 @@ fn spawn_victory(
 fn spawn_trial_finish(commands: &mut Commands, run: &RunStats, trial: &TimeTrialState, (store, lb): (&ProfileStore, &LeaderboardState), tex: Option<&UiKitTextures>) {
     let look = full_signal_look();
     let root = punk_screen_root_tinted(commands, AppState::Victory, tex, look.bg, look.backdrop, ("RF-LINK: COURSE CLEAR", ARC_CYAN));
-    screen_rails(commands, root, tex, 16.0, look.tape);
+    screen_rails(commands, root, tex, 6.0, look.tape);
     let band = commands
         .spawn((
             ChildOf(root),
@@ -1842,21 +1807,21 @@ fn spawn_pause_menu(
     // RESUME is the one loud switch; the exits step down in weight.
     for (label, action, style, font, full) in [
         ("RESUME  [ESC]", MenuAction::Continue, ButtonStyle::HeroAcid, 22.0, true),
-        ("RESTART RUN  [R]", MenuAction::RestartRun, ButtonStyle::HazardAmber, 16.0, true),
-        ("SETTINGS  [O]", MenuAction::OpenSettings, ButtonStyle::ScrapSteel, 16.0, false),
-        ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::ScrapSteel, 16.0, false),
-        (CONTROLS_BUTTON, MenuAction::ToggleControls, ButtonStyle::ScrapSteel, 16.0, false),
+        ("RESTART RUN  [R]", MenuAction::RestartRun, ButtonStyle::ScrapSteel, 16.0, true),
+        ("SETTINGS  [O]", MenuAction::OpenSettings, ButtonStyle::Quiet, 16.0, false),
+        ("LOADOUT  [L]", MenuAction::OpenLoadout, ButtonStyle::Quiet, 16.0, false),
+        (CONTROLS_BUTTON, MenuAction::ToggleControls, ButtonStyle::Quiet, 16.0, false),
     ] {
         let parent = slot(&mut commands, full);
         commands.spawn((ChildOf(parent), prompt_button(AppState::Paused, label, action, font, style)));
     }
     if shareable_code(&run).is_some() {
         let parent = slot(&mut commands, false);
-        commands.spawn((ChildOf(parent), punk_button(&share_button_label(&run, &seed, *mode), MenuAction::ShareSeed, 16.0, ButtonStyle::ScrapSteel)));
+        commands.spawn((ChildOf(parent), punk_button(&share_button_label(&run, &seed, *mode), MenuAction::ShareSeed, 16.0, ButtonStyle::Quiet)));
     }
-    // The red exit always closes the stack (SHARE SEED sits above it).
+    // The exit always closes the stack (SHARE SEED sits above it).
     let parent = slot(&mut commands, true);
-    commands.spawn((ChildOf(parent), prompt_button(AppState::Paused, "MAIN MENU  [M]", MenuAction::BackToMenu, 16.0, ButtonStyle::DangerRed)));
+    commands.spawn((ChildOf(parent), prompt_button(AppState::Paused, "MAIN MENU  [M]", MenuAction::BackToMenu, 16.0, ButtonStyle::ScrapSteel)));
     spawn_input_hint(&mut commands, card);
     spawn_controls_overlay(&mut commands, root, AppState::Paused, *mode);
 }
@@ -2334,7 +2299,7 @@ const COLOR_PIP_OFF_BORDER: Color = Color::srgba(0.0, 0.0, 0.0, 0.85);
 /// Deep ember the dry-magazine count throbs down to.
 const COLOR_EMBER: Color = Color::srgb(0.5, 0.05, 0.04);
 
-const TOAST_SLOTS: u8 = 5;
+const TOAST_SLOTS: u8 = 2;
 /// Shell pips shown for the shotgun magazine.
 pub const SHELL_PIPS: u8 = 10;
 /// Warhead pips shown for the Signal-Mortar rack.
@@ -2826,6 +2791,8 @@ enum HudText {
 enum HudBox {
     /// Run stats and navigation yield to the current encounter.
     Navigation,
+    Counters,
+    VelocityRow,
     NotificationStack,
     DamageFlash,
     DeadZoneFrame,
@@ -2939,9 +2906,9 @@ fn spawn_bar(commands: &mut Commands, parent: Entity, block: Node, label: &str, 
 }
 
 /// Stamina bar label per input mode (the dash key / button).
-pub const STAMINA_LABEL_KBM: &str = "STAMINA [SHIFT]";
-pub const STAMINA_LABEL_PAD: &str = "STAMINA [LB]";
-pub const STAMINA_LABEL_TOUCH: &str = "STAMINA [DASH]";
+pub const STAMINA_LABEL_KBM: &str = "SHIFT";
+pub const STAMINA_LABEL_PAD: &str = "LB";
+pub const STAMINA_LABEL_TOUCH: &str = "DASH";
 
 /// Controller variant of a vitals bar label (only STAMINA names a key).
 fn pad_bar_label(label: &str) -> &str {
@@ -2996,7 +2963,7 @@ fn spawn_vel_plate(commands: &mut Commands, vitals: Entity) {
         BackgroundColor(ASH_DIM),
         children![(HudText::VelChain, text("", 11.0, INK_BLACK), TextLayout::no_wrap())],
     ));
-    let row = commands.spawn((ChildOf(vitals), Node { width: Val::Percent(100.0), align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() })).id();
+    let row = commands.spawn((ChildOf(vitals), HudBox::VelocityRow, Node { width: Val::Percent(100.0), align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() })).id();
     commands.spawn((ChildOf(row), hud_text("VEL", 11.0, HUD_SUB)));
     let track = commands
         .spawn((ChildOf(row), HudBox::VelTrack, bar_track(Val::Px(187.0), 12.0, ASH_DIM, Display::Flex)))
@@ -3047,6 +3014,7 @@ enum DeckPart {
     Ammo,
     /// Shell pips / plasma track / warhead rack (hidden in touch mode).
     Gauges,
+    Reserves,
     /// One slot tab (a tappable plate in touch mode).
     Chip(u8),
     /// A slot tab's `[key] NAME .. reserve` row (stacked in touch mode).
@@ -3098,6 +3066,7 @@ fn touch_hud_relayout(
     mut parts: Query<(&DeckPart, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<TouchDeck>, Without<TouchTopRightColumn>, Without<StyleHud>)>,
     mut fonts: Query<(&HudText, &mut TextFont)>,
     ws: Option<Res<WeaponState>>,
+    pulse: Res<HudPulse>,
     slots: Query<(&HudBox, &ComputedNode, &UiGlobalTransform)>,
 ) {
     let on = overlay_visible(*state.get(), live_settings(store.as_deref()).touch_mode, mode.map_or(InputMode::KeyboardMouse, |m| *m));
@@ -3126,7 +3095,9 @@ fn touch_hud_relayout(
     let current = ws.as_deref().map_or(Weapon::Shotgun, |w| w.current);
     for (part, mut n, mut bg, mut border) in &mut parts {
         match *part {
-            DeckPart::Title | DeckPart::Ammo | DeckPart::Gauges | DeckPart::Key(_) => {
+            DeckPart::Reserves => set_display(&mut n, on || pulse.reserves > 0.0),
+            DeckPart::Gauges => set_display(&mut n, !on && pulse.reserves <= 0.0),
+            DeckPart::Title | DeckPart::Ammo | DeckPart::Key(_) => {
                 let want = if on { Display::None } else { Display::Flex };
                 if n.display != want {
                     n.display = want;
@@ -3281,6 +3252,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
                 (HudText::Floor, hud_text("FLOOR 1/5", 20.0, COLOR_TEXT)),
                 (HudText::Sector, hud_text(sector_label(1), 11.0, HAZARD_YELLOW)),
                 (
+                    HudBox::Counters,
                     Node { column_gap: Val::Px(9.0), align_items: AlignItems::Center, margin: UiRect::top(Val::Px(2.0)), ..default() },
                     children![
                         (HudText::Stats(0), hud_text("KILLS 0", 13.0, COLOR_TEXT)),
@@ -3434,7 +3406,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
     // 31 Bandwidth Style Rank emblem.
     spawn_style_meter(&mut commands, root, emblem_art.as_deref());
 
-    // Bottom-center: vitals cluster (VEL row, HP, ARMOR | STAMINA).
+    // Bottom-center: one vitals row with speed telemetry above it during fast movement.
     commands.insert_resource(VelGauge::default());
     commands.insert_resource(HudPulse::default());
     let vitals = commands
@@ -3453,14 +3425,13 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
         ))
         .id();
     spawn_vel_plate(&mut commands, vitals);
-    let wide = Node { width: Val::Percent(100.0), ..default() };
-    let hp = spawn_bar(&mut commands, vitals, wide, "HP", COLOR_TEXT, (11.0, 14.0), HudText::HpValue, HudBox::HpFill, 12.0, COLOR_HP_GREEN);
+    // Keep the three essentials on one baseline. The track conveys capacity.
+    let row = commands.spawn((ChildOf(vitals), Node { width: Val::Percent(100.0), align_items: AlignItems::FlexEnd, column_gap: Val::Px(12.0), ..default() })).id();
+    let cell = || Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() };
+    let hp = spawn_bar(&mut commands, row, cell(), "HP", COLOR_TEXT, (12.0, 17.0), HudText::HpValue, HudBox::HpFill, 9.0, COLOR_HP_GREEN);
     commands.entity(hp).insert((HudBox::HpTrack, glow(Color::NONE)));
-    // Armor and stamina share one row: two half-width gauges.
-    let pair = commands.spawn((ChildOf(vitals), Node { width: Val::Percent(100.0), column_gap: Val::Px(10.0), ..default() })).id();
-    let half = || Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() };
-    spawn_bar(&mut commands, pair, half(), "ARMOR", COLOR_ARMOR, (10.0, 12.0), HudText::ArmorValue, HudBox::ArmorFill, 7.0, COLOR_ARMOR);
-    spawn_bar(&mut commands, pair, half(), STAMINA_LABEL_KBM, HUD_SUB, (10.0, 12.0), HudText::StaminaValue, HudBox::StaminaFill, 7.0, COLOR_GOLD);
+    spawn_bar(&mut commands, row, cell(), "ARMOR", COLOR_ARMOR, (12.0, 17.0), HudText::ArmorValue, HudBox::ArmorFill, 9.0, COLOR_ARMOR);
+    spawn_bar(&mut commands, row, cell(), STAMINA_LABEL_KBM, HUD_SUB, (11.0, 13.0), HudText::StaminaValue, HudBox::StaminaFill, 9.0, COLOR_GOLD);
 
     // Bottom-right: weapon & ammo deck, right-aligned on the gutter.
     let deck = commands
@@ -3546,7 +3517,7 @@ fn spawn_hud(mut commands: Commands, store: Option<Res<ProfileStore>>, run: Res<
     // reserve gauge, so every tab keeps the same height and alignment
     // whatever the ammo digits are.
     let slots = commands
-        .spawn((ChildOf(deck), Node { width: Val::Percent(100.0), column_gap: Val::Px(SLOT_GAP), margin: UiRect::top(Val::Px(2.0)), ..default() }))
+        .spawn((ChildOf(deck), DeckPart::Reserves, Node { width: Val::Percent(100.0), column_gap: Val::Px(SLOT_GAP), margin: UiRect::top(Val::Px(2.0)), ..default() }))
         .id();
     for i in 0..Weapon::ALL.len() as u8 {
         let chip = commands
@@ -4093,7 +4064,7 @@ fn update_hud(
                 HAZARD_YELLOW
             }
             HudText::Sector => {
-                let _ = write!(b, "SECTOR {:02} // {}", run.floor, FloorTheme::for_floor(run.floor).name());
+                b.push_str(FloorTheme::for_floor(run.floor).name());
                 HAZARD_YELLOW
             }
             HudText::Stats(i) => {
@@ -4192,7 +4163,7 @@ fn update_hud(
                 _ => COLOR_CYAN,
             },
             HudText::HpValue => {
-                let _ = write!(b, "{}/{}", p.hp.ceil().max(0.0) as i32, p.max_hp as i32);
+                let _ = write!(b, "{}", p.hp.ceil().max(0.0) as i32);
                 // A hit kicks the readout red; critical HP keeps it throbbing.
                 let hit = hp_hit_envelope(p.since_damage);
                 let critical = hp_band(fraction(p.hp, p.max_hp)) == HpBand::Critical;
@@ -4201,12 +4172,12 @@ fn update_hud(
                 if critical { hp_color(0.0, t) } else { COLOR_TEXT.mix(&COLOR_SIGNAL_RED, hit) }
             }
             HudText::ArmorValue => {
-                let _ = write!(b, "{}/{}", p.armor.ceil().max(0.0) as i32, p.max_armor as i32);
+                let _ = write!(b, "{}", p.armor.ceil().max(0.0) as i32);
                 COLOR_ARMOR
             }
             HudText::StaminaValue => {
                 if p.dash_ready() {
-                    b.push_str("READY");
+                    b.push_str(if mode.is_touch() { "READY" } else { "DASH" });
                     COLOR_GOLD
                 } else {
                     let _ = write!(b, "{:.1}s", p.dash_cooldown);
@@ -4396,6 +4367,8 @@ fn update_hud_boxes(
                 set_rail(&mut bg, &mut shadow, flash(status_color.with_alpha(look.alpha), pulse.status));
                 set_ui(&mut ui, pop_transform(Vec2::new(look.scale_x, 1.0), Vec2::ZERO));
             }
+            HudBox::Counters => set_display(&mut node, run.mode == RunMode::TimeTrial || pulse.counters > 0.0),
+            HudBox::VelocityRow => set_display(&mut node, run.mode == RunMode::TimeTrial || gauge.tier != SpeedTier::Walk || p.bhop_chain > 0),
             HudBox::Navigation => set_display(&mut node, !fighting && !uploading),
             HudBox::UplinkPanel => set_display(&mut node, uploading && !fighting),
             HudBox::UplinkFill => {
@@ -4978,6 +4951,19 @@ mod tests {
     }
 
     #[test]
+    fn seed_tools_follow_input_and_editor_state() {
+        let mut seed = CustomSeedState::default();
+        assert!(!seed_tools_visible(&seed, InputMode::KeyboardMouse));
+        assert!(seed_tools_visible(&seed, InputMode::Gamepad));
+        assert!(seed_tools_visible(&seed, InputMode::Touch));
+        seed.toggle_edit();
+        assert!(seed_tools_visible(&seed, InputMode::KeyboardMouse));
+        seed.code = "MARS7".into();
+        seed.lock();
+        assert!(seed_tools_visible(&seed, InputMode::KeyboardMouse));
+    }
+
+    #[test]
     fn seed_status_only_while_active() {
         let mut seed = CustomSeedState::default();
         assert!(!seed_status_visible(&seed), "idle: the mode telemetry owns the slot");
@@ -5418,7 +5404,6 @@ mod tests {
         // Upgrade card hints.
         let hint = DualPrompt::new(UPGRADE_HINT_KBM, UPGRADE_HINT_PAD).with_touch(UPGRADE_HINT_TOUCH);
         assert_eq!(hint.get(InputMode::Touch), "TAP A CARD TO INSTALL");
-        assert_eq!(DualPrompt::new("KEY [1]", "").with_touch("").get(InputMode::Touch), "");
         assert_eq!(DualPrompt::new("INSTALL  [1]", "INSTALL  [A]").get(InputMode::Touch), "INSTALL");
         // Android Back (Esc) on the end cards = controller B; Enter still works.
         for st in [AppState::GameOver, AppState::Victory] {
