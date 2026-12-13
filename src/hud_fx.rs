@@ -248,6 +248,9 @@ pub struct HudPulse {
     pub ammo: f32,
     /// The equipped weapon changed.
     pub swap: f32,
+    /// Keep the reserve strip readable after the short swap animation.
+    pub reserves: f32,
+    pub counters: f32,
     seen: Option<HudSnapshot>,
 }
 
@@ -266,6 +269,7 @@ impl HudPulse {
             for i in 0..2 {
                 if now.stats[i] > was.stats[i] {
                     self.stats[i] = 1.0;
+                    self.counters = 1.0;
                 }
             }
             if now.status != was.status {
@@ -279,6 +283,7 @@ impl HudPulse {
             }
             if now.weapon != was.weapon {
                 self.swap = 1.0;
+                self.reserves = 1.0;
             } else if now.ammo < was.ammo {
                 self.ammo = 1.0;
             }
@@ -303,6 +308,8 @@ impl HudPulse {
         fall(&mut self.ghost, SPLIT_PULSE_SECS);
         fall(&mut self.ammo, AMMO_PULSE_SECS);
         fall(&mut self.swap, SWAP_PULSE_SECS);
+        fall(&mut self.reserves, 2.0);
+        fall(&mut self.counters, 2.0);
     }
 }
 
@@ -412,6 +419,11 @@ mod tests {
         assert_eq!(p.stats, [1.0, 0.0]);
         p.observe(HudSnapshot { stats: [4, 2], ..base });
         assert_eq!(p.stats, [1.0, 1.0]);
+        let mut counters = p;
+        counters.tick(1.0);
+        assert!(counters.counters > 0.0);
+        counters.tick(1.0);
+        assert_eq!(counters.counters, 0.0);
         // A reset (counters dropping) is silent.
         let mut q = HudPulse::default();
         q.observe(base);
@@ -439,7 +451,10 @@ mod tests {
         // Each envelope runs out on its own clock and stops at zero.
         w.tick(SWAP_PULSE_SECS / 2.0);
         assert!((w.swap - 0.5).abs() < 1e-5);
+        w.tick(0.5);
+        assert!(w.reserves > 0.0 && w.swap == 0.0);
         w.tick(10.0);
+        assert_eq!(w.reserves, 0.0);
         assert_eq!(w.swap, 0.0);
         p.tick(STAT_PULSE_SECS * 0.25);
         assert!((p.stats[0] - 0.75).abs() < 1e-5);

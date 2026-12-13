@@ -838,17 +838,13 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
         g.rect(58 + i * 9, 7, 7, 7, c);
         g.rect_outline(57 + i * 9, 6, 9, 9, [60, 40, 120]);
     }
-    // Bold bar count + battery top-right.
+    // The hardware battery was always full. Give the signal count its space.
     let mut lbl = StackStr::new();
     let _ = write!(lbl, "{}/5", s.bars);
-    g.text(90, 5, lbl.as_str(), 2, bright);
-    g.rect_outline(134, 6, 18, 10, dim);
-    g.rect(152, 8, 2, 6, dim);
-    g.rect(136, 8, 14, 6, green);
+    g.text(120, 5, lbl.as_str(), 2, bright);
 
     // ---- 2. BIG Signal Bars + Large 2x dBm Readout (y = 26..84) ----
-    g.rect(5, 26, 150, 58, panel_bg);
-    g.rect_outline(5, 26, 150, 58, [34, 58, 66]);
+    g.rect(5, 26, 150, 86, panel_bg);
     let flicker = s.in_dead_zone && (s.time * 24.0).sin() > 0.65;
     for i in 0..5u8 {
         let bx = 12 + i as i32 * 14;
@@ -865,11 +861,10 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
     let mut dbm_str = StackStr::new();
     let _ = write!(dbm_str, "{}", s.dbm);
     g.text(88, 34, dbm_str.as_str(), 2, accent);
-    g.text(94, 54, "DBM", 2, dim);
+    g.text(94, 58, "DBM", 1, dim);
 
     // ---- 3. Bold 2px Oscilloscope Waveform (y = 88..112) ----
-    g.rect(5, 88, 150, 24, [4, 9, 11]);
-    g.rect_outline(5, 88, 150, 24, [28, 52, 58]);
+    let trace = if s.in_dead_zone { red } else { accent.map(|v| v / 2) };
     let mut prev_y = 100;
     let seed_t = (s.time * 18.0) as u32;
     for dx in 0..144i32 {
@@ -888,15 +883,15 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
         };
         let wy = wy.clamp(91, 109);
         if dx > 0 {
-            g.line(x - 1, prev_y, x, wy, accent);
-            g.line(x - 1, prev_y + 1, x, wy + 1, accent);
+            g.line(x - 1, prev_y, x, wy, trace);
+            g.line(x - 1, prev_y + 1, x, wy + 1, trace);
         }
         prev_y = wy;
     }
 
     // ---- 4. Big High-Contrast Directional Radar + 2x Distance (y = 116..166) ----
     g.rect(5, 116, 150, 50, panel_bg);
-    g.rect_outline(5, 116, 150, 50, [34, 58, 66]);
+
     let rcx = 34;
     let rcy = 141;
     g.circle_outline(rcx, rcy, 20, [44, 86, 92]);
@@ -929,9 +924,8 @@ pub fn render_phone_screen(rgba: &mut [u8], s: &PhoneScreenSnapshot) {
         g.thick_line(tip_x, tip_y, rx, ry, bright);
 
         if s.near_tower {
-            g.text(64, 124, "RING!", 2, green);
-            let hint = if s.sos_progress.is_some() { "HOLD" } else { "[E]SOS" };
-            g.text(64, 145, hint, 2, cyan);
+            // The footer owns the input prompt in all three input modes.
+            g.text(64, 134, "IN RING", 2, green);
         } else {
             let d = s.tower_distance.round().min(999.0) as i32;
             let mut dist = StackStr::new();
@@ -1103,7 +1097,14 @@ fn draw_app_tile(
         ([18, 26, 30], [95, 130, 140], [195, 210, 215], [255, 198, 48])
     };
     g.rect(x, y, w, h, bg);
-    // Chunky bottom progress bar (full bright green/cyan when ready, filling on CD).
+    // A check is enough for a ready app. Reserve numbers and the progress
+    // stripe for blocked or cooling apps so the exception stands out.
+    if ready && !flashing {
+        g.text(x + 4, y + 6, title, 1, title_c);
+        g.thick_line(x + 14, y + 25, x + 21, y + 31, status_c);
+        g.thick_line(x + 21, y + 31, x + 34, y + 18, status_c);
+        return;
+    }
     if cd > 0.0 && max_cd > 0.0 {
         let frac = (1.0 - (cd / max_cd).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let fw = ((w - 6) as f32 * frac) as i32;
