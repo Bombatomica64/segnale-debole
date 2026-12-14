@@ -1486,13 +1486,18 @@ pub const LEVEL_CHUNK_MIN_VERTICES: usize = 16_000;
 pub const HEAVY_CHUNK_MIN_VERTICES: usize = 60_000;
 
 /// Effective spatial chunk size for static level geometry (`0.0` = unchunked).
-/// Desktop raster builds chunk heavy batches (`>= LEVEL_CHUNK_MIN_VERTICES`)
-/// for frustum culling alongside the early-Z depth prepass; mobile/WebGL2 stays
-/// unchunked to minimize per-entity CPU overhead.
+/// Desktop raster builds use 24 m / 32 m tiered chunking; WebGL2 (`wasm32`)
+/// uses coarse 32 m chunking on heavy batches (`>= 16k` verts) so 2D PVS
+/// occlusion culling + frustum culling drop unseen level geometry without
+/// inflating WebGL draw calls; Android stays unchunked.
 pub fn level_chunk_size() -> f32 {
-    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    #[cfg(target_os = "android")]
     {
         0.0
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        DEFAULT_LEVEL_CHUNK_SIZE
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     {
@@ -1860,11 +1865,12 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
     crate::station::fit_out(g, assets, &mut batches);
     spawn_signal_tower(commands, g, assets, &mut batches);
     let cs = level_chunk_size();
-    // Respect explicit SEGNALE_CHUNK_SIZE overrides for A/B comparisons; otherwise
-    // use 3-tier chunking (16 m trim, 24 m walls, 32 m ceiling/plate) while
-    // keeping emissive accents as a single batch.
+    // Respect explicit SEGNALE_CHUNK_SIZE overrides for A/B comparisons; on
+    // desktop use 24 m trim / 32 m walls+ceiling tiered chunking, while on
+    // wasm32 (WebGL2) chunk only >= 16k-vert batches at 32 m to maximize PVS
+    // triangle savings while keeping WebGL draw-call count minimal.
     let accent_id = a.accent_emissive.id();
-    let tiered = cs == DEFAULT_LEVEL_CHUNK_SIZE;
+    let tiered = !cfg!(target_arch = "wasm32") && cs == DEFAULT_LEVEL_CHUNK_SIZE;
     let chunked = batches.finish_chunked_by(meshes, |mat, verts| {
         if cs <= 0.0 || mat.id() == accent_id {
             return 0.0;
