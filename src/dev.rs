@@ -698,10 +698,8 @@ fn screenshot_store(
     time: Res<Time>,
     mut cfg: ResMut<DevConfig>,
     mut t: Local<f32>,
-    mut run: ResMut<RunStats>,
-    mut mods: ResMut<PlayerModifiers>,
+    (mut run, mut mods, choices): (ResMut<RunStats>, ResMut<PlayerModifiers>, Res<crate::upgrades::UpgradeChoices>),
     mut players: Query<&mut Player>,
-    choices: Res<crate::upgrades::UpgradeChoices>,
     mut next: ResMut<NextState<AppState>>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
