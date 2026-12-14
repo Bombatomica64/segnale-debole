@@ -93,7 +93,7 @@ pub(crate) fn build(
     });
     let mut sectors: [MaterialBatches; 8] = std::array::from_fn(|_| MaterialBatches::new());
     // Split the 96x28 sky dome into 8 azimuthal octants (12 columns each) for frustum culling.
-    for oct in 0..8usize {
+    for (oct, sector) in sectors.iter_mut().enumerate() {
         let (cols, rows) = (96usize, 28usize);
         let c0 = oct * (cols / 8);
         let c1 = (oct + 1) * (cols / 8);
@@ -127,7 +127,7 @@ pub(crate) fn build(
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
             .with_inserted_indices(Indices::U32(indices));
-        sectors[oct].add(&sector_dome, &sky, Transform::IDENTITY);
+        sector.add(&sector_dome, &sky, Transform::IDENTITY);
     }
     let rock = sculpt::tapered_prism(5, 1.0, 0.52, 1.0, true);
     let octant_of = |a: f32| -> usize {

@@ -217,7 +217,7 @@ impl Plugin for PerfTracePlugin {
             Some("1") | Some("true") | Some("TRUE")
         );
         if enable_gpu_diag && app.get_sub_app(RenderApp).is_some() {
-            app.add_plugins(RenderDiagnosticsPlugin::default());
+            app.add_plugins(RenderDiagnosticsPlugin);
         }
 
         app.insert_resource(handle.clone())

@@ -91,7 +91,7 @@ impl OcclusionFootprint {
             mark(origin.x + p[0], origin.z + p[2]);
         }
         if let Some(bevy::mesh::Indices::U32(idx)) = mesh.indices() {
-            for tri in idx.chunks_exact(3) {
+            for tri in idx.as_chunks::<3>().0 {
                 let a = pos[tri[0] as usize];
                 let b = pos[tri[1] as usize];
                 let c = pos[tri[2] as usize];
@@ -668,7 +668,7 @@ fn update_grid_occlusion(
 /// [`CraterPart`]s, and [`JumpPad`] meshes (leaving jump-pad `PointLight`s
 /// range-culled). Runs only when the viewer's active cell changes or new
 /// static geometry spawns.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn apply_static_occlusion(
     occ: Res<GridOcclusion>,
     mut last_state: Local<Option<(u32, u64, bool, Option<IVec2>)>>,
@@ -713,7 +713,7 @@ fn apply_static_occlusion(
 
 /// Apply conservative occlusion culling to dynamic entities (enemies' visual body,
 /// barrels, props, pickups, jammer shells/cores).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn apply_dynamic_occlusion(
     occ: Res<GridOcclusion>,
     players: Query<&Transform, With<Player>>,
@@ -781,10 +781,10 @@ fn apply_dynamic_occlusion(
             cv.any_within(c, 1)
         });
         for c in children.iter() {
-            if jammer_cores.contains(c) || jammer_parts.contains(c) {
-                if let Ok(mut pv) = jammer_parts.get_mut(c) {
-                    set_vis(&mut pv, show);
-                }
+            if (jammer_cores.contains(c) || jammer_parts.contains(c))
+                && let Ok(mut pv) = jammer_parts.get_mut(c)
+            {
+                set_vis(&mut pv, show);
             }
         }
     }
