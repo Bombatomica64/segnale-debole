@@ -84,12 +84,27 @@ fn attach(
     }
 }
 
-fn project(grid: Res<LevelGrid>, roots: Query<&Transform, Without<Footprint>>, mut stamps: Query<(&ChildOf, &Footprint, &mut Transform)>) {
-    for (parent, size, mut tf) in &mut stamps {
+fn project(
+    grid: Res<LevelGrid>,
+    occ: Option<Res<crate::occlusion::GridOcclusion>>,
+    roots: Query<Ref<Transform>, Without<Footprint>>,
+    mut stamps: Query<(&ChildOf, &Footprint, &mut Transform, &mut Visibility)>,
+) {
+    for (parent, size, mut tf, mut vis) in &mut stamps {
         let Ok(root) = roots.get(parent.parent()) else { continue };
         let p = root.translation;
+        let show = occ.as_deref().is_none_or(|o| o.is_world_visible(p, 1));
+        let want_vis = if show { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != want_vis {
+            *vis = want_vis;
+        }
+        if !show || (!root.is_changed() && !tf.is_added()) {
+            continue;
+        }
         let Some(y) = sample_floor_height(&grid, p.x, p.z) else {
-            tf.scale = Vec3::ZERO;
+            if tf.scale != Vec3::ZERO {
+                tf.scale = Vec3::ZERO;
+            }
             continue;
         };
         let height = (p.y - y).max(0.);

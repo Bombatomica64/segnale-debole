@@ -489,12 +489,14 @@ pub fn theme_fog(floor: u32) -> DistanceFog {
 }
 
 /// Spawn the player once a level exists (player persists across floors).
+#[allow(clippy::too_many_arguments)]
 fn ensure_player(
     mut commands: Commands,
     grid: Option<Res<LevelGrid>>,
     loadout: Option<Res<RunLoadout>>,
     store: Option<Res<ProfileStore>>,
     render_msaa: Option<Res<crate::perf::RenderMsaa>>,
+    render_prepass: Option<Res<crate::perf::RenderDepthPrepass>>,
     raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
     players: Query<(), With<Player>>,
 ) {
@@ -504,7 +506,8 @@ fn ensure_player(
         let chip = loadout.map(|l| l.chip).unwrap_or_default();
         let msaa = render_msaa.map(|m| m.0).unwrap_or_default();
         let rt = raytracing.is_some_and(|r| r.0);
-        spawn_player(&mut commands, &grid, chip, &live_settings(store.as_deref()), msaa, world_depth_prepass_in_process(rt));
+        let depth_prepass = render_prepass.map_or_else(|| world_depth_prepass_in_process(rt), |p| p.0);
+        spawn_player(&mut commands, &grid, chip, &live_settings(store.as_deref()), msaa, depth_prepass);
     }
 }
 

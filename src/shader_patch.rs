@@ -48,6 +48,8 @@ pub const PBR_FRAGMENT_PATH: &str = "embedded://bevy_pbr/render/pbr_fragment.wes
 pub const PBR_FUNCTIONS_PATH: &str = "embedded://bevy_pbr/render/pbr_functions.wesl";
 /// Embedded asset path of Bevy's tonemapping module.
 pub const TONEMAPPING_PATH: &str = "embedded://bevy_core_pipeline/tonemapping.wesl";
+/// Embedded asset path of Bevy's irradiance-volume ambient-cube module.
+pub const IRRADIANCE_VOLUME_PATH: &str = "embedded://bevy_pbr/light_probe/irradiance_volume.wesl";
 
 /// Native A/B switch: `SEGNALE_NO_LEAN_PBR=1` falls back to the v1.5.0
 /// `point_light` early-out only.
@@ -69,6 +71,9 @@ const FNS_DEBAND_ANCHOR: &str = "    var output_rgb = output_color.rgb;\n    out
 
 const TONEMAP_EXPOSURE_ANCHOR: &str = "    color = color * powsafe(vec3(2.0), color_grading.exposure);\n";
 const TONEMAP_EXPOSURE_REPL: &str = "    if color_grading.exposure != 0.0 {\n        color = color * exp2(color_grading.exposure);\n    }\n";
+
+const IRRADIANCE_ANCHOR: &str = "        let atlas_resolution = vec3<f32>(textureDimensions(irradiance_volume_texture));\n        let resolution = vec3<f32>(textureDimensions(irradiance_volume_texture) / vec3(1u, 2u, 3u));\n\n        // Make sure to clamp to the edges to avoid texture bleed.\n        var unit_pos = (query_result.light_from_world * vec4(world_position, 1.0f)).xyz;\n        let stp = clamp((unit_pos + 0.5) * resolution, vec3(0.5f), resolution - vec3(0.5f));\n        let uvw = stp / atlas_resolution;\n\n        // The bottom half of each cube slice is the negative part, so choose it if applicable on each\n        // slice.\n        let neg_offset = select(vec3(0.0f), vec3(0.5f), N < vec3(0.0f));\n\n        let uvw_x = uvw + vec3(0.0f, neg_offset.x, 0.0f);\n        let uvw_y = uvw + vec3(0.0f, neg_offset.y, 1.0f / 3.0f);\n        let uvw_z = uvw + vec3(0.0f, neg_offset.z, 2.0f / 3.0f);\n\n        let rgb_x = textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_x, 0.0).rgb;\n        let rgb_y = textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_y, 0.0).rgb;\n        let rgb_z = textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_z, 0.0).rgb;\n\n        // Use Valve's formula to sample.\n        let NN = N * N;\n        total_irradiance += (rgb_x * NN.x + rgb_y * NN.y + rgb_z * NN.z) * query_result.intensity *\n            query_result.weight;\n";
+const IRRADIANCE_REPL: &str = "        // segnale_debole: hoist textureDimensions and skip zero-weight axes (~66% fewer 3D texture fetches on axis-aligned level geometry).\n        let dims = textureDimensions(irradiance_volume_texture);\n        let atlas_resolution = vec3<f32>(dims);\n        let resolution = vec3<f32>(dims / vec3(1u, 2u, 3u));\n\n        var unit_pos = (query_result.light_from_world * vec4(world_position, 1.0f)).xyz;\n        let stp = clamp((unit_pos + 0.5) * resolution, vec3(0.5f), resolution - vec3(0.5f));\n        let uvw = stp / atlas_resolution;\n\n        let neg_offset = select(vec3(0.0f), vec3(0.5f), N < vec3(0.0f));\n        let NN = N * N;\n        var sample_rgb = vec3<f32>(0.0);\n        if NN.x > 1e-4 {\n            let uvw_x = uvw + vec3(0.0f, neg_offset.x, 0.0f);\n            sample_rgb += textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_x, 0.0).rgb * NN.x;\n        }\n        if NN.y > 1e-4 {\n            let uvw_y = uvw + vec3(0.0f, neg_offset.y, 1.0f / 3.0f);\n            sample_rgb += textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_y, 0.0).rgb * NN.y;\n        }\n        if NN.z > 1e-4 {\n            let uvw_z = uvw + vec3(0.0f, neg_offset.z, 2.0f / 3.0f);\n            sample_rgb += textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_z, 0.0).rgb * NN.z;\n        }\n        total_irradiance += sample_rgb * query_result.intensity * query_result.weight;\n";
 
 fn replace_once(src: &str, target: &str, replacement: &str) -> Option<String> {
     if src.matches(target).count() != 1 || src.contains(replacement) {
@@ -214,23 +219,16 @@ fn apply_pbr_lighting(
     let base_color = in.material.base_color;
     let metallic = in.material.metallic;
     let perceptual_roughness = in.material.perceptual_roughness;
-    let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-    let a2 = roughness * roughness;
     let N = in.N;
     let V = in.V;
     let P = in.world_position.xyz;
     let NdotV = max(dot(N, V), 0.0001);
-    let lambda_v_term = sqrt((NdotV - a2 * NdotV) * NdotV + a2);
 
     let diffuse_color = base_color.rgb * (1.0 - metallic);
     let F0_dielectric = calculate_F0_dielectric(in.material.reflectance);
     let F0 = mix(F0_dielectric, base_color.rgb, metallic);
     let f90 = saturate(dot(F0, vec3<f32>(50.0 * 0.33)));
     let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-    let multiscatter = 1.0 + F0 * (1.0 / (F_ab.x + F_ab.y) - 1.0);
-    let one_minus_nv = 1.0 - NdotV;
-    let nv2 = one_minus_nv * one_minus_nv;
-    let nv5 = nv2 * nv2 * one_minus_nv;
 
     var cluster_index: u32 = 0u;
     if view_bindings::lights.cluster_dimensions.w > 1u {
@@ -247,85 +245,109 @@ fn apply_pbr_lighting(
 
     var direct_diffuse = vec3<f32>(0.0);
     var direct_specular = vec3<f32>(0.0);
-
-    // Point lights (direct, unshadowed, zero-radius)
-    for (var i: u32 = clusterable_object_index_ranges.first_point_light_index_offset;
-            i < clusterable_object_index_ranges.first_spot_light_index_offset;
-            i = i + 1u) {
-        let light_id = clustering::get_clusterable_object_id(i);
-        let light = &view_bindings::clustered_lights.data[light_id];
-        let light_to_frag = (*light).position_radius.xyz - P;
-        let distance_square = dot(light_to_frag, light_to_frag);
-        let rangeAttenuation = lighting::getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
-        if rangeAttenuation == 0.0 {
-            continue;
-        }
-        let inv_dist = inverseSqrt(max(distance_square, 1e-12));
-        let L = light_to_frag * inv_dist;
-        let NdotL = dot(N, L);
-        if NdotL <= 0.0 {
-            continue;
-        }
-        let H = normalize(L + V);
-        let NdotH = saturate(dot(N, H));
-        let LdotH = saturate(dot(L, H));
-        let light_energy = (*light).color_inverse_square_range.rgb * (rangeAttenuation * NdotL);
-
-        let one_m_nh2 = 1.0 - NdotH * NdotH;
-        let a_nh = NdotH * roughness;
-        let k = roughness / (one_m_nh2 + a_nh * a_nh);
-        let D = k * k * (1.0 / 3.14159265359);
-        let lambdaV = NdotL * lambda_v_term;
-        let lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
-        let Vis = 0.5 / (lambdaV + lambdaL);
-        let olh = 1.0 - LdotH;
-        let olh2 = olh * olh;
-        let F = F0 + (f90 - F0) * (olh2 * olh2 * olh);
-        direct_specular += (D * Vis) * F * light_energy;
-
-        let b_f90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
-        let onl = 1.0 - NdotL;
-        let onl2 = onl * onl;
-        let lightScatter = 1.0 + (b_f90 - 1.0) * (onl2 * onl2 * onl);
-        let viewScatter = 1.0 + (b_f90 - 1.0) * nv5;
-        direct_diffuse += (lightScatter * viewScatter * (1.0 / 3.14159265359)) * light_energy;
-    }
-
-    // Directional lights (direct, unshadowed)
+    let pt_start = clusterable_object_index_ranges.first_point_light_index_offset;
+    let pt_end = clusterable_object_index_ranges.first_spot_light_index_offset;
     let n_directional_lights = view_bindings::lights.n_directional_lights;
+
+    // Defer roughness / sqrt(lambda_v) / nv5 / multiscatter until a direct light can hit.
+    var has_dir_hit = false;
     for (var i: u32 = 0u; i < n_directional_lights; i = i + 1u) {
-        let light = &view_bindings::lights.directional_lights[i];
-        let L = (*light).direction_to_light.xyz;
-        let NdotL = dot(N, L);
-        if NdotL <= 0.0 {
-            continue;
+        if dot(N, view_bindings::lights.directional_lights[i].direction_to_light.xyz) > 0.0 {
+            has_dir_hit = true;
+            break;
         }
-        let H = normalize(L + V);
-        let NdotH = saturate(dot(N, H));
-        let LdotH = saturate(dot(L, H));
-        let light_energy = (*light).color.rgb * NdotL;
-
-        let one_m_nh2 = 1.0 - NdotH * NdotH;
-        let a_nh = NdotH * roughness;
-        let k = roughness / (one_m_nh2 + a_nh * a_nh);
-        let D = k * k * (1.0 / 3.14159265359);
-        let lambdaV = NdotL * lambda_v_term;
-        let lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
-        let Vis = 0.5 / (lambdaV + lambdaL);
-        let olh = 1.0 - LdotH;
-        let olh2 = olh * olh;
-        let F = F0 + (f90 - F0) * (olh2 * olh2 * olh);
-        direct_specular += (D * Vis) * F * light_energy;
-
-        let b_f90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
-        let onl = 1.0 - NdotL;
-        let onl2 = onl * onl;
-        let lightScatter = 1.0 + (b_f90 - 1.0) * (onl2 * onl2 * onl);
-        let viewScatter = 1.0 + (b_f90 - 1.0) * nv5;
-        direct_diffuse += (lightScatter * viewScatter * (1.0 / 3.14159265359)) * light_energy;
     }
 
-    let direct_light = diffuse_color * direct_diffuse + multiscatter * direct_specular;
+    if pt_start < pt_end || has_dir_hit {
+        let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
+        let a2 = roughness * roughness;
+        let lambda_v_term = sqrt((NdotV - a2 * NdotV) * NdotV + a2);
+        let one_minus_nv = 1.0 - NdotV;
+        let nv2 = one_minus_nv * one_minus_nv;
+        let nv5 = nv2 * nv2 * one_minus_nv;
+
+        // Point lights (direct, unshadowed, zero-radius)
+        for (var i: u32 = pt_start; i < pt_end; i = i + 1u) {
+            let light_id = clustering::get_clusterable_object_id(i);
+            let light = &view_bindings::clustered_lights.data[light_id];
+            let light_to_frag = (*light).position_radius.xyz - P;
+            let distance_square = dot(light_to_frag, light_to_frag);
+            let rangeAttenuation = lighting::getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
+            if rangeAttenuation == 0.0 {
+                continue;
+            }
+            let inv_dist = inverseSqrt(max(distance_square, 1e-12));
+            let L = light_to_frag * inv_dist;
+            let NdotL = dot(N, L);
+            if NdotL <= 0.0 {
+                continue;
+            }
+            let H = normalize(L + V);
+            let NdotH = saturate(dot(N, H));
+            let LdotH = saturate(dot(L, H));
+            let light_energy = (*light).color_inverse_square_range.rgb * (rangeAttenuation * NdotL);
+
+            let one_m_nh2 = 1.0 - NdotH * NdotH;
+            let a_nh = NdotH * roughness;
+            let k = roughness / (one_m_nh2 + a_nh * a_nh);
+            let D = k * k * (1.0 / 3.14159265359);
+            let lambdaV = NdotL * lambda_v_term;
+            let lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
+            let Vis = 0.5 / (lambdaV + lambdaL);
+            let olh = 1.0 - LdotH;
+            let olh2 = olh * olh;
+            let F = F0 + (f90 - F0) * (olh2 * olh2 * olh);
+            direct_specular += (D * Vis) * F * light_energy;
+
+            let b_f90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
+            let onl = 1.0 - NdotL;
+            let onl2 = onl * onl;
+            let lightScatter = 1.0 + (b_f90 - 1.0) * (onl2 * onl2 * onl);
+            let viewScatter = 1.0 + (b_f90 - 1.0) * nv5;
+            direct_diffuse += (lightScatter * viewScatter * (1.0 / 3.14159265359)) * light_energy;
+        }
+
+        // Directional lights (direct, unshadowed)
+        if has_dir_hit {
+            for (var i: u32 = 0u; i < n_directional_lights; i = i + 1u) {
+                let light = &view_bindings::lights.directional_lights[i];
+                let L = (*light).direction_to_light.xyz;
+                let NdotL = dot(N, L);
+                if NdotL <= 0.0 {
+                    continue;
+                }
+                let H = normalize(L + V);
+                let NdotH = saturate(dot(N, H));
+                let LdotH = saturate(dot(L, H));
+                let light_energy = (*light).color.rgb * NdotL;
+
+                let one_m_nh2 = 1.0 - NdotH * NdotH;
+                let a_nh = NdotH * roughness;
+                let k = roughness / (one_m_nh2 + a_nh * a_nh);
+                let D = k * k * (1.0 / 3.14159265359);
+                let lambdaV = NdotL * lambda_v_term;
+                let lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
+                let Vis = 0.5 / (lambdaV + lambdaL);
+                let olh = 1.0 - LdotH;
+                let olh2 = olh * olh;
+                let F = F0 + (f90 - F0) * (olh2 * olh2 * olh);
+                direct_specular += (D * Vis) * F * light_energy;
+
+                let b_f90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
+                let onl = 1.0 - NdotL;
+                let onl2 = onl * onl;
+                let lightScatter = 1.0 + (b_f90 - 1.0) * (onl2 * onl2 * onl);
+                let viewScatter = 1.0 + (b_f90 - 1.0) * nv5;
+                direct_diffuse += (lightScatter * viewScatter * (1.0 / 3.14159265359)) * light_energy;
+            }
+        }
+    }
+
+    var direct_light = vec3<f32>(0.0);
+    if dot(direct_diffuse + direct_specular, vec3<f32>(1.0)) > 0.0 {
+        let multiscatter = 1.0 + F0 * (1.0 / (F_ab.x + F_ab.y) - 1.0);
+        direct_light = diffuse_color * direct_diffuse + multiscatter * direct_specular;
+    }
 
     // Exact reuse of F_ab and compile-time F_AB(1.0, NdotV) = (0.4524, 0.00005).
     let diffuse_ambient = diffuse_color * 0.4524 + vec3<f32>(0.00005);
@@ -337,9 +359,11 @@ fn apply_pbr_lighting(
     // the surface so the voxels behind it never darken it. Outside the
     // volume (zero) the flat ambient color stays.
 @if(IRRADIANCE_VOLUME) {
-    let baked = irradiance_volume::irradiance_volume_light(P + N * 0.5, N, &clusterable_object_index_ranges);
-    if dot(baked, vec3<f32>(1.0)) > 0.0 {
-        ambient_color = baked * (1.0 / 0.4524);
+    if view_bindings::lights.cluster_dimensions.w > 1u {
+        let baked = irradiance_volume::irradiance_volume_light(P + N * 0.5, N, &clusterable_object_index_ranges);
+        if dot(baked, vec3<f32>(1.0)) > 0.0 {
+            ambient_color = baked * (1.0 / 0.4524);
+        }
     }
 }
     let indirect_light = (diffuse_ambient + specular_ambient * f90) * ambient_color;
@@ -399,6 +423,11 @@ pub fn patch_tonemapping_lean(source: &str) -> Option<String> {
     replace_once(source, TONEMAP_EXPOSURE_ANCHOR, TONEMAP_EXPOSURE_REPL)
 }
 
+/// `irradiance_volume.wesl` skipping zero-weight ambient-cube 3D texture fetches.
+pub fn patch_irradiance_volume_lean(source: &str) -> Option<String> {
+    replace_once(source, IRRADIANCE_ANCHOR, IRRADIANCE_REPL)
+}
+
 /// `SEGNALE_NO_LEAN_PBR` value -> disabled (`1` / `true`).
 pub fn lean_pbr_disabled_by_env(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some(v) if v == "1" || v.eq_ignore_ascii_case("true"))
@@ -436,7 +465,7 @@ struct ShaderSlot {
 
 #[derive(Resource)]
 struct ShaderPatchState {
-    slots: [ShaderSlot; 5],
+    slots: [ShaderSlot; 6],
     wait_frames: u32,
     done: bool,
 }
@@ -454,6 +483,7 @@ impl Plugin for ShaderPatchPlugin {
                 ShaderSlot { handle: server.load(PBR_FRAGMENT_PATH), path: PBR_FRAGMENT_PATH, patch: patch_pbr_fragment_lean, lean_only: true, done: false, applied: false },
                 ShaderSlot { handle: server.load(PBR_FUNCTIONS_PATH), path: PBR_FUNCTIONS_PATH, patch: patch_pbr_functions_lean, lean_only: true, done: false, applied: false },
                 ShaderSlot { handle: server.load(TONEMAPPING_PATH), path: TONEMAPPING_PATH, patch: patch_tonemapping_lean, lean_only: true, done: false, applied: false },
+                ShaderSlot { handle: server.load(IRRADIANCE_VOLUME_PATH), path: IRRADIANCE_VOLUME_PATH, patch: patch_irradiance_volume_lean, lean_only: true, done: false, applied: false },
             ],
             wait_frames: 0,
             done: false,
@@ -546,6 +576,7 @@ mod tests {
         assert_eq!(patch_pbr_fragment_lean("fn other() {}"), None);
         assert_eq!(patch_pbr_functions_lean("fn other() {}"), None);
         assert_eq!(patch_tonemapping_lean("fn tone_mapping() {}"), None);
+        assert_eq!(patch_irradiance_volume_lean("fn irradiance_volume_light() {}"), None);
     }
 
     #[test]
@@ -604,6 +635,10 @@ mod tests {
         let tm = read_registry_shader("bevy_core_pipeline", "src/tonemapping.wesl");
         let tm_patched = patch_tonemapping_lean(&tm).expect("tonemapping.wesl anchor changed");
         assert!(patch_tonemapping_lean(&tm_patched).is_none(), "tonemapping.wesl patch must be idempotent");
+
+        let irr = read_bevy_pbr_shader("src/light_probe/irradiance_volume.wesl");
+        let irr_patched = patch_irradiance_volume_lean(&irr).expect("irradiance_volume.wesl anchor changed");
+        assert!(patch_irradiance_volume_lean(&irr_patched).is_none(), "irradiance_volume.wesl patch must be idempotent");
     }
 
     #[test]
@@ -622,7 +657,8 @@ mod tests {
                     ShaderSlot { handle: missing.clone(), path: PBR_PATH, patch: patch_pbr_lean, lean_only: true, done: false, applied: false },
                     ShaderSlot { handle: missing.clone(), path: PBR_FRAGMENT_PATH, patch: patch_pbr_fragment_lean, lean_only: true, done: false, applied: false },
                     ShaderSlot { handle: missing.clone(), path: PBR_FUNCTIONS_PATH, patch: patch_pbr_functions_lean, lean_only: true, done: false, applied: false },
-                    ShaderSlot { handle: missing, path: TONEMAPPING_PATH, patch: patch_tonemapping_lean, lean_only: true, done: false, applied: false },
+                    ShaderSlot { handle: missing.clone(), path: TONEMAPPING_PATH, patch: patch_tonemapping_lean, lean_only: true, done: false, applied: false },
+                    ShaderSlot { handle: missing, path: IRRADIANCE_VOLUME_PATH, patch: patch_irradiance_volume_lean, lean_only: true, done: false, applied: false },
                 ],
                 wait_frames: 0,
                 done: false,

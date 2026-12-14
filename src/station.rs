@@ -368,20 +368,22 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
     // ankle height mark the width of a passage through a turn.
     for f in crate::architecture::wall_faces(g) {
         let fr = f.frame(0.);
+        let into_wall = Vec3::new(f.side.x as f32, 0.0, f.side.y as f32);
+        let not_back = |n: Vec3| n.dot(into_wall) < 0.5;
         let at = |x, y, z| fr.mul_transform(Transform::from_xyz(x, y, z));
         let open = g.is_roof_open(f.cell);
         let id = f.cell.x * 7 + f.cell.y * 11 + f.side.x;
         if id % 2 == 0 || open {
             let y = if open { 8.12 } else { 4.65 };
-            b.add(
+            b.batch(&theme.trim).append_filtered(
                 &block,
-                &theme.trim,
-                at(0., y, 0.12).with_scale(Vec3::new(3.96, 0.57, 0.26)),
+                &at(0., y, 0.12).with_scale(Vec3::new(3.96, 0.57, 0.26)),
+                not_back,
             );
-            b.add(
+            b.batch(&a.strip).append_filtered(
                 &block,
-                &a.strip,
-                at(0., y - 0.09, 0.263).with_scale(Vec3::new(2.94, 0.085, 0.05)),
+                &at(0., y - 0.09, 0.263).with_scale(Vec3::new(2.94, 0.085, 0.05)),
+                not_back,
             );
             for side in [-1., 1.] {
                 b.add(
@@ -389,10 +391,10 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
                     &theme.accent_emissive,
                     at(side * 1.72, 0.36, 0.125).with_scale(Vec3::new(0.35, 0.065, 1.0)),
                 );
-                b.add(
+                b.batch(&theme.trim).append_filtered(
                     &block,
-                    &theme.trim,
-                    at(side * 1.27, y, 0.28).with_scale(Vec3::new(0.085, 0.61, 0.09)),
+                    &at(side * 1.27, y, 0.28).with_scale(Vec3::new(0.085, 0.61, 0.09)),
+                    not_back,
                 );
             }
         }
@@ -405,12 +407,13 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
             let y = if open { 9.7 } else { 5.83 };
             let mut brace = at(-1.65, y, 0.6);
             brace.rotation *= Quat::from_rotation_x(0.47);
-            b.add(&rib, &theme.trim, brace);
+            let brace_back = -(brace.rotation * Vec3::Z);
+            b.batch(&theme.trim).append_filtered(&rib, &brace, |n| n.dot(brace_back) < 0.7);
             brace.translation += brace.rotation * Vec3::Z * 0.26;
-            b.add(
+            b.batch(&theme.lamp).append_filtered(
                 &block,
-                &theme.lamp,
-                brace.with_scale(Vec3::new(0.11, 1.68, 0.035)),
+                &brace.with_scale(Vec3::new(0.11, 1.68, 0.035)),
+                |n| n.dot(brace_back) < 0.5,
             );
         }
         if id % 8 == 2
@@ -428,10 +431,10 @@ pub(crate) fn fit_out(g: &LevelGrid, a: &GameAssets, b: &mut MaterialBatches) {
         if id % 8 == 3 || (open && id % 4 == 1) {
             let y = if open { 5.1 } else { 4.45 };
             let w = if open { 3.15 } else { 1.86 };
-            b.add(
+            b.batch(&theme.trim).append_filtered(
                 &block,
-                &theme.trim,
-                at(0., y, 0.105).with_scale(Vec3::new(w + 0.16, w + 0.16, 0.22)),
+                &at(0., y, 0.105).with_scale(Vec3::new(w + 0.16, w + 0.16, 0.22)),
+                not_back,
             );
             b.add(&sign, &a.badge, at(0., y, 0.23).with_scale(Vec3::splat(w)));
         }

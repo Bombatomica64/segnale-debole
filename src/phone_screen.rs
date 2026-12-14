@@ -671,18 +671,25 @@ impl<'a> ScreenBuf<'a> {
     }
 
     fn clear(&mut self, c: [u8; 3]) {
-        for chunk in self.data.as_chunks_mut::<4>().0 {
-            chunk[0] = c[0];
-            chunk[1] = c[1];
-            chunk[2] = c[2];
-            chunk[3] = 255;
-        }
+        let px = [c[0], c[1], c[2], 255];
+        self.data.as_chunks_mut::<4>().0.fill(px);
     }
 
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
-        for py in y..(y + h) {
-            for px in x..(x + w) {
-                self.px(px, py, c);
+        let x0 = x.max(0).min(SCREEN_W as i32) as usize;
+        let x1 = (x + w).max(0).min(SCREEN_W as i32) as usize;
+        let y0 = y.max(0).min(SCREEN_H as i32) as usize;
+        let y1 = (y + h).max(0).min(SCREEN_H as i32) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let px = [c[0], c[1], c[2], 255];
+        let stride = SCREEN_W as usize;
+        let pixels = self.data.as_chunks_mut::<4>().0;
+        for py in y0..y1 {
+            let row = py * stride;
+            if row + x1 <= pixels.len() {
+                pixels[row + x0..row + x1].fill(px);
             }
         }
     }

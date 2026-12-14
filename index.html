@@ -288,6 +288,50 @@
         root.classList.add("ios-tip-on");
       }
 
+      // Low-latency WebGL2 context options on #bevy:
+      // - `alpha: false` lets the browser compositor promote the opaque canvas
+      //   to a direct-scanout hardware overlay (saving ~1 frame of compositor
+      //   latency and eliminating full-screen alpha blending every frame).
+      // - `powerPreference: "high-performance"` selects the discrete GPU on
+      //   dual-GPU laptops.
+      // Preserves all options passed by wgpu (e.g. `antialias: false`).
+      var nativeGetContext = canvas.getContext;
+      if (nativeGetContext) {
+        canvas.getContext = function (type, opts) {
+          if (type === "webgl2") {
+            var merged = Object.assign({ alpha: false, powerPreference: "high-performance" }, opts || {});
+            return nativeGetContext.call(this, type, merged);
+          }
+          return nativeGetContext.call(this, type, opts);
+        };
+      }
+
+      // Request raw unadjusted mouse input when winit locks the pointer
+      // (bypasses OS pointer acceleration & smoothing lag on Chromium/Edge/
+      // Firefox), falling back cleanly where `unadjustedMovement` is unsupported.
+      var nativeLock = canvas.requestPointerLock;
+      if (nativeLock) {
+        canvas.requestPointerLock = function (opts) {
+          if (!opts) {
+            try {
+              var p = nativeLock.call(this, { unadjustedMovement: true });
+              if (p && typeof p.catch === "function") {
+                return p.catch(function (err) {
+                  if (err && (err.name === "NotSupportedError" || err.name === "TypeError")) {
+                    return nativeLock.call(canvas);
+                  }
+                  throw err;
+                });
+              }
+              return p;
+            } catch (e) {
+              return nativeLock.call(this);
+            }
+          }
+          return nativeLock.call(this, opts);
+        };
+      }
+
       // The renderer needs WebGL2; say so instead of showing a black screen.
       var hasGl2 = false;
       try {
@@ -361,7 +405,7 @@
         // Firefox only counts click / mousedown (not pointerdown) as an
         // autoplay gesture in some versions: listen to all of them.
         ["pointerdown", "mousedown", "click", "keydown", "touchend"].forEach(function (ev) {
-          window.addEventListener(ev, resume, { capture: true });
+          window.addEventListener(ev, resume, { capture: true, passive: true });
         });
         document.addEventListener("visibilitychange", function () {
           if (!document.hidden) { resume(); syncBanner(); }
@@ -371,8 +415,8 @@
       }
 
       // Keyboard focus follows the pointer into the game (itch.io iframe).
-      canvas.addEventListener("pointerdown", function () { canvas.focus(); });
-      canvas.addEventListener("click", function () { canvas.focus(); });
+      canvas.addEventListener("pointerdown", function () { canvas.focus(); }, { passive: true });
+      canvas.addEventListener("click", function () { canvas.focus(); }, { passive: true });
 
       // Firefox Quick Find (`/`, `'`) and page scrolling (Space, arrows, Page
       // keys) must never fire while playing. preventDefault keeps the event

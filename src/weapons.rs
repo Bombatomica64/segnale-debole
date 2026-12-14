@@ -1275,6 +1275,7 @@ fn spawn_viewmodels(
         MuzzleLight,
         PointLight { color: Color::srgb(1.0, 0.72, 0.35), intensity: 0.0, range: 3.5, shadow_maps_enabled: false, ..default() },
         Transform::from_translation(WEAPON_REST + Vec3::new(0.0, 0.1, -0.48)),
+        Visibility::Hidden,
         overlay_layer(),
     ));
 
@@ -2184,9 +2185,9 @@ fn animate_viewmodels(
         Query<&mut Transform, With<PlasmaFluxSlide>>,
         Query<&mut Transform, With<RocketBreech>>,
     )>,
-    mut models: Query<(&GunModel, &mut Visibility), Without<MuzzleFlash>>,
-    mut flashes: Query<(&MuzzleFlash, &mut Visibility), Without<GunModel>>,
-    mut mlight: Query<&mut PointLight, With<MuzzleLight>>,
+    mut models: Query<(&GunModel, &mut Visibility), (Without<MuzzleFlash>, Without<MuzzleLight>)>,
+    mut flashes: Query<(&MuzzleFlash, &mut Visibility), (Without<GunModel>, Without<MuzzleLight>)>,
+    mut mlight: Query<(&mut PointLight, &mut Visibility), (With<MuzzleLight>, Without<GunModel>, Without<MuzzleFlash>)>,
 ) {
     let Ok(p) = players.single() else { return };
     let t = time.elapsed_secs();
@@ -2262,38 +2263,70 @@ fn animate_viewmodels(
         tf.rotation = Quat::from_rotation_x(-cyc * 0.09);
     }
     for (m, mut v) in &mut models {
-        *v = if m.0 == shown { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if m.0 == shown { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
+        }
     }
     for (f, mut v) in &mut flashes {
-        *v = if f.0 == shown && ws.muzzle > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if f.0 == shown && ws.muzzle > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
+        }
     }
-    if let Ok(mut l) = mlight.single_mut() {
-        l.intensity = if ws.muzzle > 0.0 { 70_000.0 } else { 0.0 };
-        l.color = match shown {
-            Weapon::Plasma => Color::srgb(0.3, 0.95, 1.0),
-            Weapon::Rocket => Color::srgb(1.0, 0.5, 0.15),
-            Weapon::Shotgun => Color::srgb(1.0, 0.72, 0.35),
-        };
+    if let Ok((mut l, mut lv)) = mlight.single_mut() {
+        if ws.muzzle > 0.0 {
+            if *lv != Visibility::Inherited {
+                *lv = Visibility::Inherited;
+            }
+            if l.intensity != 70_000.0 {
+                l.intensity = 70_000.0;
+            }
+            let want_color = match shown {
+                Weapon::Plasma => Color::srgb(0.3, 0.95, 1.0),
+                Weapon::Rocket => Color::srgb(1.0, 0.5, 0.15),
+                Weapon::Shotgun => Color::srgb(1.0, 0.72, 0.35),
+            };
+            if l.color != want_color {
+                l.color = want_color;
+            }
+        } else {
+            if *lv != Visibility::Hidden {
+                *lv = Visibility::Hidden;
+            }
+            if l.intensity != 0.0 {
+                l.intensity = 0.0;
+            }
+        }
     }
 
-    // Animate phone status LED + antenna beacon + plasma coils.
+    // Animate phone status LED + antenna beacon + plasma coils (change-guarded
+    // so unchanged materials never trigger per-frame GPU uniform re-uploads).
     let Some(pm) = pm else { return };
     let (base, emissive) = phone_led_glow(signal.bars, signal.in_dead_zone, apps.ping_active_timer > 0.0 || apps.overload_flash_timer > 0.0, t);
     let (base, emissive) = phone_led_strobe(base, emissive, apps.flash_anim, apps.parry_flash);
-    if let Some(mut m) = materials.get_mut(&pm.led) {
+    if materials.get(&pm.led).is_some_and(|m| m.base_color != base || m.emissive != emissive)
+        && let Some(mut m) = materials.get_mut(&pm.led)
+    {
         m.base_color = base;
         m.emissive = emissive;
     }
     // Saturated plasma: gentle idle shimmer, flares on each shot without clipping to white
     // (peaks at ~PLASMA_FLARE on a fresh shot).
-    if let Some(mut m) = materials.get_mut(&pm.coil) {
-        let k = if shown == Weapon::Plasma { (0.06 * (t * 9.0).sin() + (ws.recoil / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0) } else { 0.0 };
-        m.emissive = PLASMA_GLOW.mix(&PLASMA_FLARE, k);
+    let coil_k = if shown == Weapon::Plasma { (0.06 * (t * 9.0).sin() + (ws.recoil / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0) } else { 0.0 };
+    let coil_emissive = PLASMA_GLOW.mix(&PLASMA_FLARE, coil_k);
+    if materials.get(&pm.coil).is_some_and(|m| m.emissive != coil_emissive)
+        && let Some(mut m) = materials.get_mut(&pm.coil)
+    {
+        m.emissive = coil_emissive;
     }
     // Mortar warhead/vents: flare on fire, dim while venting, recharge to full by ready.
-    if let Some(mut m) = materials.get_mut(&pm.warhead) {
-        let k = if shown == Weapon::Rocket { 0.45 + 0.55 * ws.cycle_progress() + 1.0 * (ws.recoil / 1.4).clamp(0.0, 1.0) } else { 1.0 };
-        m.emissive = ROCKET_GLOW * k;
+    let warhead_k = if shown == Weapon::Rocket { 0.45 + 0.55 * ws.cycle_progress() + 1.0 * (ws.recoil / 1.4).clamp(0.0, 1.0) } else { 1.0 };
+    let warhead_emissive = ROCKET_GLOW * warhead_k;
+    if materials.get(&pm.warhead).is_some_and(|m| m.emissive != warhead_emissive)
+        && let Some(mut m) = materials.get_mut(&pm.warhead)
+    {
+        m.emissive = warhead_emissive;
     }
 }
 
