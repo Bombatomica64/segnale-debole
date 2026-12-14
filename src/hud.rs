@@ -1046,6 +1046,8 @@ pub fn spawn_app_store(
     for (i, id) in choices.0.iter().enumerate() {
         let owned = run.upgrades.iter().filter(|u| *u == id).count();
         let (tag, tag_bg) = if owned > 0 { (format!("INSTALLED x{owned} - UPDATE"), HAZARD_YELLOW) } else { ("NEW".to_string(), ACID_GREEN) };
+        let link = crate::links::preview(*id, &run.upgrades);
+        let (tag, tag_bg) = link.map_or((tag, tag_bg), |(name, _)| (format!("LINK + {name}"), ARC_CYAN));
         // The card: a bolted plate on a deep ink slab.
         let card = commands
             .spawn((
@@ -1199,14 +1201,14 @@ pub fn spawn_app_store(
                         (
                             Node { padding: UiRect::axes(Val::Px(7.0), Val::Px(1.0)), ..default() },
                             BackgroundColor(ACID_GREEN),
-                            children![text("NEXT RANK >", 11.0, INK_BLACK)],
+                            children![text(if link.is_some() { "PAIR BONUS >" } else { "NEXT RANK >" }, 11.0, INK_BLACK)],
                         ),
                         (Node { padding: UiRect::right(Val::Px(7.0)), ..default() }, children![text(if owned > 0 { "PATCH" } else { "v1.0" }, 10.0, ACID_GREEN.with_alpha(0.7))]),
                     ],
                 ),
                 (
                     Node { padding: UiRect { left: Val::Px(8.0), right: Val::Px(6.0), top: Val::Px(5.0), bottom: Val::Px(6.0) }, ..default() },
-                    children![text(next_rank_preview(*id, &mods), 15.0, ACID_GREEN)],
+                    children![text(link.map_or_else(|| next_rank_preview(*id, &mods), |(_, effect)| effect.to_string()), 14.0, if link.is_some() { ARC_CYAN } else { ACID_GREEN })],
                 ),
             ],
         ));

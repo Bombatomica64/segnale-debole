@@ -92,6 +92,10 @@ pub fn draft_choices_from_catalog(catalog: &[UpgradeId], owned: &[UpgradeId], rn
 fn draft_from_pool(pool: Vec<UpgradeId>, owned: &[UpgradeId], rng: &mut impl Rng) -> Vec<UpgradeId> {
     let (mut fresh, mut stale): (Vec<UpgradeId>, Vec<UpgradeId>) = pool.into_iter().partition(|u| u.is_stackable() || !owned.contains(u));
     fresh.shuffle(rng);
+    // Reserve one offer for a new link. Shuffle first so multiple possible links compete fairly.
+    if let Some(i) = fresh.iter().position(|&id| crate::links::preview(id, owned).is_some()) {
+        fresh.swap(0, i);
+    }
     stale.shuffle(rng);
     fresh.into_iter().chain(stale).take(3).collect()
 }
@@ -376,6 +380,19 @@ mod tests {
 
     fn fresh() -> (PlayerModifiers, Player, RunStats) {
         (PlayerModifiers::default(), Player::default(), RunStats::default())
+    }
+
+    #[test]
+    fn draft_offers_a_partner_only_from_the_active_catalog() {
+        use UpgradeId::*;
+        let mut rng = StdRng::seed_from_u64(42);
+        for _ in 0..64 {
+            let cards = draft_choices_from_catalog(&default_catalog(), &[AirplaneModePhase], &mut rng);
+            assert!(cards.contains(&DopplerOverdrive));
+            let small = [CopperAntenna, SignalSiphon, FirewallDaemon];
+            let cards = draft_choices_from_catalog(&small, &[AirplaneModePhase], &mut rng);
+            assert!(!cards.contains(&DopplerOverdrive));
+        }
     }
 
     #[test]
