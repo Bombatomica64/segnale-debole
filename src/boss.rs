@@ -408,7 +408,7 @@ fn walkable_ground(grid: &LevelGrid, c: IVec2) -> bool {
 
 /// Signal Atrium cells a boss-sized body (or pylon) can stand on, reachable
 /// from the airlock and clear of the tower pedestal.
-fn atrium_cells(grid: &LevelGrid, clearance: f32) -> Vec<IVec2> {
+pub(crate) fn atrium_cells(grid: &LevelGrid, clearance: f32) -> Vec<IVec2> {
     let Some(atrium) = grid.rooms.first() else { return Vec::new() };
     (0..atrium.size.y)
         .flat_map(|z| (0..atrium.size.x).map(move |x| atrium.min + IVec2::new(x, z)))

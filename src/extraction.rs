@@ -617,7 +617,7 @@ fn update_extraction(
                 feed.toast("SUPPLY DROP ON THE RING", Color::srgb(0.3, 1.0, 0.5));
             }
             if want_baron && let Some(role) = crate::wardens::Warden::for_floor(floor)
-                && let Some(c) = carrier_spawn_cell(&grid, ppos).or_else(|| pick_cell(&mut rng)) {
+                && let Some(c) = role.landing(&grid, ppos).or_else(|| pick_cell(&mut rng)) {
                 let pos = spawn_pos_for(role.kind(), &grid, c);
                 role.spawn(&mut commands, &ea, pos, floor);
                 spawn_burst(&mut commands, &fx, pos + Vec3::Y * 1.5, BurstColor::Gold, 24, 6.0, 0.2);

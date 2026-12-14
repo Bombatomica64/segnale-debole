@@ -69,6 +69,25 @@ impl Warden {
         }
     }
 
+    // Give the player a clear first look at the crown. Leave room for a
+    // dodge even if the player is already on the apron when the wave starts.
+    pub fn landing(self, grid: &LevelGrid, player: Vec3) -> Option<IVec2> {
+        let eye = player + Vec3::Y * crate::player::PLAYER_EYE_HEIGHT;
+        let kind = self.kind();
+        let stats = kind.stats(grid.floor);
+        let mut cells = crate::boss::atrium_cells(grid, stats.radius);
+        let center = |c| crate::enemies::spawn_pos_for(kind, grid, c) + Vec3::Y * stats.eye_height;
+        cells.sort_by_key(|&c| (center(c).distance(eye) - 13.).abs().to_bits());
+        cells
+            .iter()
+            .copied()
+            .find(|&c| {
+                let from = center(c);
+                from.distance(eye) >= 9. && has_line_of_sight(grid, from, eye)
+            })
+            .or_else(|| cells.first().copied())
+    }
+
     pub fn spawn(self, commands: &mut Commands, ea: &EnemyAssets, pos: Vec3, floor: u32) -> Entity {
         let mut enemy = Enemy::new(self.kind(), floor);
         enemy.alerted = true;
@@ -260,6 +279,20 @@ pub(crate) fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wardens_land_in_clear_view_of_the_mast() {
+        for floor in 1..=4 {
+            let grid = crate::level::generate_level(floor, 42);
+            let role = Warden::for_floor(floor).unwrap();
+            let player = grid.tower_world();
+            let c = role.landing(&grid, player).unwrap();
+            let from = crate::enemies::spawn_pos_for(role.kind(), &grid, c)
+                + Vec3::Y * role.kind().stats(floor).eye_height;
+            let eye = player + Vec3::Y * crate::player::PLAYER_EYE_HEIGHT;
+            assert!(from.distance(eye) >= 9. && has_line_of_sight(&grid, from, eye));
+        }
+    }
+
     #[test]
     fn carrier_keeps_every_fifth_floor_and_prism_leaves_a_gap() {
         for n in 1..=15 {

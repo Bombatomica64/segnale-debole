@@ -383,6 +383,19 @@ mod tests {
     }
 
     #[test]
+    fn draft_offers_a_partner_only_from_the_active_catalog() {
+        use UpgradeId::*;
+        let mut rng = StdRng::seed_from_u64(42);
+        for _ in 0..64 {
+            let cards = draft_choices_from_catalog(&default_catalog(), &[AirplaneModePhase], &mut rng);
+            assert!(cards.contains(&DopplerOverdrive));
+            let small = [CopperAntenna, SignalSiphon, FirewallDaemon];
+            let cards = draft_choices_from_catalog(&small, &[AirplaneModePhase], &mut rng);
+            assert!(!cards.contains(&DopplerOverdrive));
+        }
+    }
+
+    #[test]
     fn draft_is_three_distinct() {
         let mut rng = StdRng::seed_from_u64(7);
         for _ in 0..200 {
