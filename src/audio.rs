@@ -68,6 +68,11 @@ pub enum SfxEvent {
     RocketWhoosh,
     /// Eerie RF static hum + harmonic pulse emitted by nearby jammers.
     JammerHum,
+    Piston,
+    CoolantPump,
+    IceCrack,
+    Furnace,
+    RadioSweep,
     /// Time Trial pit rescue: crisp upward synth recovery chime (never the
     /// negative `Denied` buzz).
     PitRescue,
@@ -99,7 +104,7 @@ pub enum SfxEvent {
 }
 
 impl SfxEvent {
-    pub const ALL: [SfxEvent; 44] = [
+    pub const ALL: [SfxEvent; 49] = [
         SfxEvent::Shotgun,
         SfxEvent::Plasma,
         SfxEvent::Dash,
@@ -131,6 +136,11 @@ impl SfxEvent {
         SfxEvent::ShellClink,
         SfxEvent::RocketWhoosh,
         SfxEvent::JammerHum,
+        SfxEvent::Piston,
+        SfxEvent::CoolantPump,
+        SfxEvent::IceCrack,
+        SfxEvent::Furnace,
+        SfxEvent::RadioSweep,
         SfxEvent::PitRescue,
         SfxEvent::UiTick,
         SfxEvent::UiConfirm,
@@ -168,6 +178,7 @@ impl SfxEvent {
             // while reserving headroom so Overdrive stems + close hum + blast +
             // enemy fire stay cleanly <= -1 dBFS with zero clipping.
             SfxEvent::JammerHum => 0.24,
+            SfxEvent::Piston | SfxEvent::CoolantPump | SfxEvent::IceCrack | SfxEvent::Furnace | SfxEvent::RadioSweep => 0.16,
             SfxEvent::RocketFire => 0.40,
             SfxEvent::RocketExplode => 0.44,
             SfxEvent::EnemyFire => 0.36,
@@ -397,6 +408,32 @@ pub fn jammer_hum(
         .map(|(_, g)| g.translation());
     if let Some(pos) = nearest_within(from, towers.chain(demons), JAMMER_HUM_RADIUS) {
         sfx.play_at(SfxEvent::JammerHum, pos);
+    }
+}
+
+const SECTOR_SOUNDS: [SfxEvent; 5] = [SfxEvent::Piston, SfxEvent::CoolantPump, SfxEvent::IceCrack, SfxEvent::Furnace, SfxEvent::RadioSweep];
+
+// A working rack or the mast carries the room tone. A wreck goes quiet.
+fn sector_ambience(
+    time: Res<Time>,
+    grid: Option<Res<crate::level::LevelGrid>>,
+    mut timer: Local<f32>,
+    mut sfx: ResMut<SfxQueue>,
+    players: Query<&Transform, With<crate::player::Player>>,
+    racks: Query<&crate::props::UpsRack>,
+    extraction: Option<Res<ExtractionState>>,
+) {
+    let Some(grid) = grid else { return };
+    if grid.is_changed() { *timer = 1.0; }
+    *timer -= time.delta_secs();
+    if *timer > 0.0 { return; }
+    let Ok(player) = players.single() else { return };
+    let sector = crate::assets_gen::FloorTheme::for_floor(grid.floor).index();
+    *timer = [4.6, 3.8, 6.1, 5.3, 4.2][sector];
+    if !matches!(extraction.as_deref(), Some(ExtractionState::Searching { .. })) { return; }
+    let sources = racks.iter().filter(|r| r.is_intact()).map(|r| r.bounds.center()).chain([grid.tower_world() + Vec3::Y * 3.0]);
+    if let Some(pos) = nearest_within(player.translation, sources, 28.0) {
+        sfx.play_at(SECTOR_SOUNDS[sector], pos);
     }
 }
 
@@ -660,6 +697,30 @@ fn synth_samples(sfx: SfxEvent) -> Vec<f32> {
                 band * 2.2 * flutter * env(t, 0.22, 1.5)
             })
         }
+        SfxEvent::Piston => render(1.6, |ts, t, n| {
+            let impact = (ts % 0.54) / 0.54;
+            let bell = (TAU * o.step(97.0 + 34.0 * (-impact * 20.0).exp())).sin();
+            (bell + lp.run(n.next(), 0.24)) * env(impact, 0.012, 5.0) * (1.0 - t)
+        }),
+        SfxEvent::CoolantPump => render(2.2, |ts, t, n| {
+            let rotor = (TAU * 2.8 * ts).sin();
+            let hiss = lp.run(n.next(), 0.12 + rotor * 0.08);
+            (hiss + 0.21 * tri(o.step(82.0 + rotor * 8.0))) * env(t, 0.21, 1.3)
+        }),
+        SfxEvent::IceCrack => render(1.85, |ts, t, n| {
+            let glass = (TAU * o.step(1220.0 - 165.0 * t)).sin() + 0.45 * (TAU * o2.step(1852.0)).sin();
+            let snap = n.next() * (-ts * 48.0).exp();
+            (snap + glass * 0.38) * env(t, 0.001, 6.0)
+        }),
+        SfxEvent::Furnace => render(2.5, |ts, t, n| {
+            let roar = lp.run(n.next(), 0.042 + t * 0.10);
+            (roar + 0.18 * (TAU * o.step(52.0 + 2.0 * (TAU * ts).sin())).sin()) * env(t, 0.38, 1.8)
+        }),
+        SfxEvent::RadioSweep => render(1.42, |ts, t, n| {
+            let carrier = (TAU * o.step(410.0 + t * t * 1160.0)).sin();
+            let gate = if (ts * 7.0).fract() < 0.65 { 0.32 } else { 0.03 };
+            (carrier * gate + lp.run(n.next(), 0.32)) * env(t, 0.08, 1.1)
+        }),
         SfxEvent::JammerHum => {
             let mut hold = 0.0f32;
             render(0.9, move |ts, t, n| {
@@ -1311,6 +1372,8 @@ pub fn update_music_mix(
     run: Option<Res<RunStats>>,
     mut mix: ResMut<MusicMixState>,
     style: Option<Res<crate::style::StyleMeter>>,
+    players: Query<&Transform, With<crate::player::Player>>,
+    threats: Query<(&crate::enemies::Enemy, &Transform)>,
 ) {
     let boss = boss.as_deref();
     let cues = MusicCues {
@@ -1323,7 +1386,17 @@ pub fn update_music_mix(
         style_tier: style.and_then(|s| s.rank()).map_or(0, |r| r.index() + 1),
     };
     let dt = time.delta_secs();
-    mix.weights = step_music_mix(mix.weights, target_music_weights(cues), dt);
+    let mut weights = target_music_weights(cues);
+    if cues.state == AppState::Playing && !cues.uploading && !cues.boss_active && !cues.time_trial
+        && let Ok(player) = players.single()
+    {
+        let pressure = threats.iter().filter(|(e, tf)| e.sees_player && e.is_alive()
+            && tf.translation.distance_squared(player.translation) < 18.0 * 18.0).take(4).count() as f32 * 0.25;
+        weights[2] += pressure * 0.52;
+        weights[0] *= 1.0 - pressure * 0.45;
+        weights[1] *= 1.0 - pressure * 0.38;
+    }
+    mix.weights = step_music_mix(mix.weights, weights, dt);
     // The 6G layer swells in a little faster than it fades (rank-ups land hard).
     let target = target_overclock_weight(cues);
     let rate = if target > mix.overclock { MUSIC_MIX_RATE * 1.6 } else { MUSIC_MIX_RATE };
@@ -1348,7 +1421,7 @@ impl Plugin for GameAudioPlugin {
         app.init_resource::<SfxQueue>()
             .init_resource::<MusicMixState>()
             .init_resource::<AudioSuspended>()
-            .add_systems(Update, jammer_hum.run_if(in_state(AppState::Playing)))
+            .add_systems(Update, (jammer_hum, sector_ambience).run_if(in_state(AppState::Playing)))
             .add_systems(Last, (drain_sfx, update_music_mix));
         #[cfg(any(feature = "audio", target_os = "android"))]
         app.add_systems(Startup, (backend::cache_sounds, backend::spawn_music_stems))
@@ -1586,7 +1659,7 @@ mod tests {
 
     #[test]
     fn rocket_sfx_are_distinct_and_deterministic() {
-        assert_eq!(SfxEvent::ALL.len(), 44);
+        assert_eq!(SfxEvent::ALL.len(), 49);
         let fire = synthesize_wav(SfxEvent::RocketFire);
         let boom = synthesize_wav(SfxEvent::RocketExplode);
         assert_eq!(fire, synthesize_wav(SfxEvent::RocketFire));
@@ -1600,7 +1673,7 @@ mod tests {
 
     #[test]
     fn milestone13_sfx_are_valid_distinct_and_deterministic() {
-        assert_eq!(SfxEvent::ALL.len(), 44);
+        assert_eq!(SfxEvent::ALL.len(), 49);
         let news = [SfxEvent::PhaseBlink, SfxEvent::SniperLock, SfxEvent::BossShield];
         for sfx in news {
             assert!(SfxEvent::ALL.contains(&sfx));
@@ -2199,7 +2272,7 @@ mod tests {
     fn milestone33_phone_ability_sfx_are_valid_distinct_and_keep_headroom() {
         let news = [SfxEvent::PhonePunch, SfxEvent::PhoneParry, SfxEvent::CameraFlash];
         let secs = |e| (synthesize_wav(e).len() - 44) as f32 / 2.0 / SAMPLE_RATE as f32;
-        assert_eq!(SfxEvent::ALL.len(), 44);
+        assert_eq!(SfxEvent::ALL.len(), 49);
         for sfx in news {
             assert!(SfxEvent::ALL.contains(&sfx));
             let w = synthesize_wav(sfx);

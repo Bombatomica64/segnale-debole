@@ -327,6 +327,8 @@ fn screenshot_tour(
         let candidates = [IVec2::new(0, 3), IVec2::new(3, 0), IVec2::new(0, -3), IVec2::new(-3, 0)];
         candidates.into_iter().map(|o| grid.tower + o).find(|c| !grid.cell(*c).is_wall()).unwrap_or(grid.spawn)
     };
+    let grate = grid.rooms.iter().find(|r| r.feature == crate::level::RoomFeature::LavaPit)
+        .map(|r| grid.cell_center(r.center()).with_y(0.));
     // Teleports and captures happen on separate frames so each shot shows the new view.
     match (cfg.stage, cfg.timer) {
         (0, t) if t > 4.0 => {
@@ -485,10 +487,7 @@ fn screenshot_tour(
             shot(&mut commands, "combat.png");
             cfg.stage = 11;
         }
-        (11, t) if t > 21.0 => {
-            complete_floor(&mut run, &mut next);
-            cfg.stage = 12;
-        }
+        (11, t) if t > 21.0 => cfg.stage = 17,
         (13, t) if t > 3.0 && grid.floor == run.floor => {
             shot(&mut commands, &format!("sector-{}.png", grid.floor));
             cfg.stage = 15;
@@ -508,7 +507,60 @@ fn screenshot_tour(
             shot(&mut commands, &format!("pad-{}.png", grid.floor));
             cfg.stage = 14;
         }
-        (14, t) if t > 5.2 => {
+        (14, t) if t > 5.2 => cfg.stage = 17,
+        (17, _) => {
+            let role = crate::wardens::Warden::for_floor(grid.floor).unwrap();
+            let from = boss_arena_point(&grid, -1., -3.2);
+            let mut pos = boss_arena_point(&grid, 6., -3.2);
+            if role.kind().flying() { pos.y += 2.3; }
+            let id = role.spawn(&mut commands, &ea, pos, grid.floor);
+            commands.entity(id).insert(Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(std::f32::consts::PI)));
+            place_at(from, pos + Vec3::Y * if role.kind().flying() { 0. } else { 1.65 });
+            *ext = ExtractionState::Uploading {
+                progress: 0.52, duration: 36.0, in_ring: true, rate: 1.25, jammed: false,
+                wave_timer: 999.0, baron_spawned: true, boss_hold: false,
+            };
+            feed.alert(role.warning(), Color::srgb(1.0, 0.55, 0.1), 3.5);
+            cfg.timer = 0.;
+            cfg.stage = 18;
+        }
+        (18, t) if t > 1.85 => {
+            shot(&mut commands, &format!("warden-{}.png", grid.floor));
+            cfg.stage = 19;
+        }
+        (19, t) if t > 2.65 => {
+            shot(&mut commands, &format!("volley-{}.png", grid.floor));
+            cfg.stage = 60;
+        }
+        (60, t) if t > 3.2 => {
+            if let Some(pos) = grate {
+                *ext = ExtractionState::Searching { hold: 0. };
+                place_at(pos + Vec3::Z * 4.6, pos);
+                cfg.stage = 61;
+            } else {
+                cfg.stage = 65;
+            }
+        }
+        (61, t) if t > 3.8 => {
+            shot(&mut commands, &format!("grate-{}.png", grid.floor));
+            cfg.stage = 62;
+        }
+        (62, t) if t > 4.1 => {
+            let pos = grate.unwrap();
+            place_at(pos, pos - Vec3::Z);
+            cfg.timer = 0.;
+            cfg.stage = 63;
+        }
+        (63, t) if t > 0.25 => {
+            let pos = grate.unwrap();
+            place_at(pos + Vec3::Z * 4.6, pos);
+            cfg.stage = 64;
+        }
+        (64, t) if t > 1.18 => {
+            shot(&mut commands, &format!("pit-{}.png", grid.floor));
+            cfg.stage = 65;
+        }
+        (65, _) => {
             complete_floor(&mut run, &mut next);
             cfg.stage = 12;
         }
@@ -646,18 +698,24 @@ fn screenshot_store(
     time: Res<Time>,
     mut cfg: ResMut<DevConfig>,
     mut t: Local<f32>,
-    run: Res<RunStats>,
+    (mut run, mut mods, choices): (ResMut<RunStats>, ResMut<PlayerModifiers>, Res<crate::upgrades::UpgradeChoices>),
+    mut players: Query<&mut Player>,
     mut next: ResMut<NextState<AppState>>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
     let before = *t;
     *t += time.delta_secs();
     if before < 1.5 && *t >= 1.5 {
-        let path = format!("{dir}/upgrades.png");
+        let name = if run.floor == 2 { "upgrades".to_string() } else { format!("links-{}", run.floor) };
+        let path = format!("{dir}/{name}.png");
         info!("dev: screenshot -> {path}");
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
     if *t > 3.0 && cfg.stage < 20 {
+        *t = 0.0;
+        if let (Ok(mut player), Some(&id)) = (players.single_mut(), choices.0.first()) {
+            crate::upgrades::apply_upgrade(id, &mut mods, &mut player, &mut run);
+        }
         cfg.stage = if run.floor == FINAL_FLOOR { 20 } else { 13 };
         cfg.timer = 0.0;
         next.set(AppState::Playing);

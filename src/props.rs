@@ -513,14 +513,6 @@ pub fn apply_prop_damage(
     }
     hits.rays.clear();
     hits.blasts.clear();
-    for (p, n) in shatter.drain(..) {
-        spawn_burst(&mut commands, &fx, p, BurstColor::Green, 14, 6.5, 0.07);
-        spawn_particles(&mut commands, &fx, p + n * 0.1, BurstColor::Cyan, 8, 5.0, 0.045);
-        spawn_particles(&mut commands, &fx, p, BurstColor::Spark, 5, 7.0, 0.04);
-        spawn_flash_light(&mut commands, p + n * 0.4, Color::srgb(0.35, 1.0, 0.75), 380_000.0, 7.0, 0.16);
-        sfx.play_at(SfxEvent::CrtShatter, p);
-        style.push(StyleAction::CrtShatter);
-    }
     // ---- UPS fuses.
     blasts.clear();
     for mut rack in &mut racks {
@@ -601,10 +593,7 @@ pub fn apply_prop_damage(
                 {
                     m.0 = a.husk_mat.clone();
                 }
-                let p = crt.bounds.center() + crt.normal * 0.3;
-                spawn_burst(&mut commands, &fx, p, BurstColor::Green, 10, 6.0, 0.06);
-                sfx.play_at(SfxEvent::CrtShatter, p);
-                style.push(StyleAction::CrtShatter);
+                shatter.push((crt.bounds.center() + crt.normal * 0.3, crt.normal));
             }
         }
         // Mild, clamped self-damage only right on top of it + a blast shove.
@@ -639,6 +628,23 @@ pub fn apply_prop_damage(
             feed.hit(false);
         }
     }
+    for (p, n) in shatter.drain(..) {
+        // The phosphor discharges into exposed demons. Walls block the arc.
+        for (mut enemy, tf, _) in &mut enemies {
+            let target = enemy.center(tf.translation());
+            if enemy.is_alive() && enemy.kind != crate::enemies::EnemyKind::CarrierDaemon
+                && target.distance_squared(p) <= 7.0 * 7.0 && grid.is_none_or(|g| has_line_of_sight(g, p, target)) {
+                enemy.stun_timer = enemy.stun_timer.max(1.6);
+                crate::fx::spawn_tracer(&mut commands, &fx, p, target);
+            }
+        }
+        spawn_burst(&mut commands, &fx, p, BurstColor::Green, 14, 6.5, 0.07);
+        spawn_particles(&mut commands, &fx, p + n * 0.1, BurstColor::Cyan, 8, 5.0, 0.045);
+        spawn_particles(&mut commands, &fx, p, BurstColor::Spark, 5, 7.0, 0.04);
+        spawn_flash_light(&mut commands, p + n * 0.4, Color::srgb(0.35, 1.0, 0.75), 380_000.0, 7.0, 0.16);
+        sfx.play_at(SfxEvent::CrtShatter, p);
+        style.push(StyleAction::CrtShatter);
+    }
 }
 
 /// Prop damage resolution (after weapons, before demon deaths).
@@ -649,6 +655,7 @@ pub struct PropsPlugin;
 
 impl Plugin for PropsPlugin {
     fn build(&self, app: &mut App) {
+        crate::grates::install(app);
         app.init_resource::<PropHits>()
             .add_systems(Startup, (create_prop_assets, prewarm_prop_fades))
             .add_systems(Update, spawn_interactive_props.in_set(GameSet::World).run_if(resource_exists_and_changed::<LevelGrid>))
