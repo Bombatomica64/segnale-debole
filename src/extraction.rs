@@ -1,12 +1,12 @@
 //! SOS Extraction: `Searching -> Uploading -> Extracting -> Complete`.
 //!
 //! Trigger the uplink at the Signal Tower (`E` inside the Signal Ring, or stand
-//! by the mast for 1.5s). While uploading, a Demon Rush converges, a Hell Baron
+//! by the mast for 1.5s). While uploading, a Demon Rush converges, a sector warden
 //! drops in at 50%, progress runs at 100% inside the ring, 20% outside and 0%
 //! while a Jammer Fiend stands in the ring. At 100% an orbital beam vaporizes
 //! every demon and the floor is completed.
 //!
-//! Boss floors (Floor 5, Endless 10 / 15 / 20...) replace the Hell Baron with
+//! Boss floors (Floor 5, Endless 10 / 15 / 20...) replace the warden with
 //! THE CARRIER DAEMON ([`crate::boss`]), which lands the moment the uplink
 //! starts: the upload holds at [`BOSS_HOLD_PROGRESS`] until it dies.
 
@@ -616,12 +616,13 @@ fn update_extraction(
                 drop_supply(&mut commands, &grid, ring_cells, pickups, &fx, &mut materials, PickupKind::Armor, &mut supply_idx);
                 feed.toast("SUPPLY DROP ON THE RING", Color::srgb(0.3, 1.0, 0.5));
             }
-            if want_baron && let Some(c) = pick_cell(&mut rng) {
-                let pos = spawn_pos_for(EnemyKind::HellBaron, &grid, c);
-                spawn_enemy(&mut commands, &ea, &mut materials, EnemyKind::HellBaron, pos, floor, true);
+            if want_baron && let Some(role) = crate::wardens::Warden::for_floor(floor)
+                && let Some(c) = carrier_spawn_cell(&grid, ppos).or_else(|| pick_cell(&mut rng)) {
+                let pos = spawn_pos_for(role.kind(), &grid, c);
+                role.spawn(&mut commands, &ea, pos, floor);
                 spawn_burst(&mut commands, &fx, pos + Vec3::Y * 1.5, BurstColor::Gold, 24, 6.0, 0.2);
                 sfx.play_at(SfxEvent::BaronAlert, pos + Vec3::Y * 1.5);
-                feed.alert("WARNING: HELL BARON INBOUND!", Color::srgb(1.0, 0.55, 0.1), 3.5);
+                feed.alert(role.warning(), Color::srgb(1.0, 0.55, 0.1), 3.5);
                 // Emergency medkit on the ring edge.
                 drop_supply(&mut commands, &grid, ring_cells, pickups, &fx, &mut materials, PickupKind::Health, &mut supply_idx);
             }
@@ -718,6 +719,7 @@ pub struct ExtractionPlugin;
 
 impl Plugin for ExtractionPlugin {
     fn build(&self, app: &mut App) {
+        crate::wardens::install(app);
         app.init_resource::<ExtractionState>()
             .init_resource::<crate::circuit::Circuit>()
             .add_systems(Update, crate::circuit::setup.run_if(resource_exists_and_changed::<LevelGrid>).in_set(GameSet::World))

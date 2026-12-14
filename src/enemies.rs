@@ -2281,6 +2281,11 @@ pub fn spawn_enemy(
 ) -> Entity {
     let mut enemy = Enemy::new(kind, floor);
     enemy.alerted = alerted;
+    spawn_configured(commands, a, pos, enemy)
+}
+
+pub(crate) fn spawn_configured(commands: &mut Commands, a: &EnemyAssets, pos: Vec3, mut enemy: Enemy) -> Entity {
+    let kind = enemy.kind;
     let aura_h = enemy.stats.eye_height;
     let aura_color = match kind {
         EnemyKind::JammerFiend => Color::srgb(0.4, 1.0, 0.2),

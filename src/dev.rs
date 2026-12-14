@@ -485,10 +485,7 @@ fn screenshot_tour(
             shot(&mut commands, "combat.png");
             cfg.stage = 11;
         }
-        (11, t) if t > 21.0 => {
-            complete_floor(&mut run, &mut next);
-            cfg.stage = 12;
-        }
+        (11, t) if t > 21.0 => cfg.stage = 17,
         (13, t) if t > 3.0 && grid.floor == run.floor => {
             shot(&mut commands, &format!("sector-{}.png", grid.floor));
             cfg.stage = 15;
@@ -508,7 +505,32 @@ fn screenshot_tour(
             shot(&mut commands, &format!("pad-{}.png", grid.floor));
             cfg.stage = 14;
         }
-        (14, t) if t > 5.2 => {
+        (14, t) if t > 5.2 => cfg.stage = 17,
+        (17, _) => {
+            let role = crate::wardens::Warden::for_floor(grid.floor).unwrap();
+            let from = boss_arena_point(&grid, -1., -3.2);
+            let mut pos = boss_arena_point(&grid, 6., -3.2);
+            if role.kind().flying() { pos.y += 2.3; }
+            let id = role.spawn(&mut commands, &ea, pos, grid.floor);
+            commands.entity(id).insert(Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(std::f32::consts::PI)));
+            place_at(from, pos + Vec3::Y * if role.kind().flying() { 0. } else { 1.65 });
+            *ext = ExtractionState::Uploading {
+                progress: 0.52, duration: 36.0, in_ring: true, rate: 1.25, jammed: false,
+                wave_timer: 999.0, baron_spawned: true, boss_hold: false,
+            };
+            feed.alert(role.warning(), Color::srgb(1.0, 0.55, 0.1), 3.5);
+            cfg.timer = 0.;
+            cfg.stage = 18;
+        }
+        (18, t) if t > 1.85 => {
+            shot(&mut commands, &format!("warden-{}.png", grid.floor));
+            cfg.stage = 19;
+        }
+        (19, t) if t > 2.65 => {
+            shot(&mut commands, &format!("volley-{}.png", grid.floor));
+            cfg.stage = 60;
+        }
+        (60, t) if t > 3.2 => {
             complete_floor(&mut run, &mut next);
             cfg.stage = 12;
         }
