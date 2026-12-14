@@ -646,18 +646,26 @@ fn screenshot_store(
     time: Res<Time>,
     mut cfg: ResMut<DevConfig>,
     mut t: Local<f32>,
-    run: Res<RunStats>,
+    mut run: ResMut<RunStats>,
+    mut mods: ResMut<PlayerModifiers>,
+    mut players: Query<&mut Player>,
+    choices: Res<crate::upgrades::UpgradeChoices>,
     mut next: ResMut<NextState<AppState>>,
 ) {
     let Some(dir) = cfg.shots.clone() else { return };
     let before = *t;
     *t += time.delta_secs();
     if before < 1.5 && *t >= 1.5 {
-        let path = format!("{dir}/upgrades.png");
+        let name = if run.floor == 2 { "upgrades".to_string() } else { format!("links-{}", run.floor) };
+        let path = format!("{dir}/{name}.png");
         info!("dev: screenshot -> {path}");
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
     if *t > 3.0 && cfg.stage < 20 {
+        *t = 0.0;
+        if let (Ok(mut player), Some(&id)) = (players.single_mut(), choices.0.first()) {
+            crate::upgrades::apply_upgrade(id, &mut mods, &mut player, &mut run);
+        }
         cfg.stage = if run.floor == FINAL_FLOOR { 20 } else { 13 };
         cfg.timer = 0.0;
         next.set(AppState::Playing);

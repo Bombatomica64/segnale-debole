@@ -25,6 +25,7 @@ pub mod hud;
 pub mod hud_fx;
 pub mod leaderboard;
 pub mod ui_kit;
+mod links;
 pub mod level;
 pub mod lifecycle;
 pub mod mesh_batch;

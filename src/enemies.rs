@@ -3907,12 +3907,19 @@ fn enemy_deaths(
                 spawn_hijack_hotspot(&mut commands, &fx, &mut materials, &mut feed, foot);
             }
         }
+        let mut overflow = 0.0;
         if mods.siphon_heal > 0.0
             && signal.bars >= 3
             && let Ok(mut p) = players.single_mut()
         {
+            overflow = (p.hp + mods.siphon_heal - p.max_hp).max(0.0);
             p.heal(mods.siphon_heal);
             feed.toast(format!("SIGNAL SIPHON +{} HP", mods.siphon_heal as i32), Color::srgb(0.3, 1.0, 0.7));
+        }
+        if run.upgrades.len() >= 2 && let Ok(mut p) = players.single_mut() {
+            crate::links::on_kill(&run.upgrades, &mut p, &mut apps, crate::links::Kill {
+                source, marked: marked.is_some(), speed, bars: signal.bars, overflow,
+            });
         }
         // Store & Forward: natural (pre-antenna) 0-bar blackout kills queue packets.
         if mods.store_and_forward && bars_from_strength(signal.natural_raw_strength) == 0 {
