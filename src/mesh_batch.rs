@@ -46,9 +46,31 @@ impl MeshBatch {
         self.append_filtered(src, transform, |_| true);
     }
 
+    /// Append a single flat quad (4 shared vertices, 2 CCW triangles) directly in
+    /// world space. Used by greedy 2D meshing of repeating floor/ceiling runs.
+    pub fn push_quad(&mut self, pts: [[f32; 3]; 4], normal: [f32; 3], uvs: [[f32; 2]; 4]) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&pts);
+        self.normals.extend_from_slice(&[normal; 4]);
+        self.uvs.extend_from_slice(&uvs);
+        self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
     /// Append the triangles of `src` placed by `transform` whose world-space
     /// face normal passes `keep` (e.g. drop the hidden bottom of a slab).
-    pub fn append_filtered(&mut self, src: &Mesh, transform: &Transform, mut keep: impl FnMut(Vec3) -> bool) {
+    pub fn append_filtered(&mut self, src: &Mesh, transform: &Transform, keep: impl FnMut(Vec3) -> bool) {
+        self.append_filtered_uv_scale(src, transform, Vec2::ONE, keep);
+    }
+
+    /// Like [`Self::append_filtered`], scaling copied UVs by `uv_scale` (for
+    /// repeating textures on run-merged geometry).
+    pub fn append_filtered_uv_scale(
+        &mut self,
+        src: &Mesh,
+        transform: &Transform,
+        uv_scale: Vec2,
+        mut keep: impl FnMut(Vec3) -> bool,
+    ) {
         debug_assert_eq!(src.primitive_topology(), PrimitiveTopology::TriangleList);
         let Some(VertexAttributeValues::Float32x3(pos)) = src.attribute(Mesh::ATTRIBUTE_POSITION) else {
             return;
@@ -116,7 +138,8 @@ impl MeshBatch {
                         self.positions.push(affine.transform_point3(Vec3::from(pos[i])).to_array());
                         let wn = world_normal(i).try_normalize().unwrap_or(geo_n);
                         self.normals.push(wn.to_array());
-                        self.uvs.push(uv.map(|u| u[i]).unwrap_or([0.0, 0.0]));
+                        let u = uv.map(|u| u[i]).unwrap_or([0.0, 0.0]);
+                        self.uvs.push([u[0] * uv_scale.x, u[1] * uv_scale.y]);
                     }
                     self.indices.push(self.remap[i]);
                 }
@@ -128,7 +151,8 @@ impl MeshBatch {
                     let idx = self.positions.len() as u32;
                     self.positions.push(pts[k].to_array());
                     self.normals.push(geo_n.to_array());
-                    self.uvs.push(uv.map(|u| u[i]).unwrap_or([0.0, 0.0]));
+                    let u = uv.map(|u| u[i]).unwrap_or([0.0, 0.0]);
+                    self.uvs.push([u[0] * uv_scale.x, u[1] * uv_scale.y]);
                     self.indices.push(idx);
                 }
             }
@@ -266,6 +290,50 @@ impl MaterialBatches {
         self.batches.into_iter().filter_map(|(mat, b)| b.build().map(|m| (meshes.add(m), mat))).collect()
     }
 
+    /// Bake every non-empty batch, choosing per-material spatial chunk size via
+    /// `chunk_size_for(mat, vertex_count)` (`0.0` = unchunked single mesh).
+    pub fn finish_chunked_by(
+        self,
+        meshes: &mut Assets<Mesh>,
+        mut chunk_size_for: impl FnMut(&Handle<StandardMaterial>, usize) -> f32,
+    ) -> Vec<(Vec3, Handle<Mesh>, Handle<StandardMaterial>)> {
+        let mut out = Vec::new();
+        for (mat, b) in self.batches {
+            let cs = chunk_size_for(&mat, b.vertex_count());
+            if cs > 0.0 {
+                for (origin, mesh) in b.split_into_chunks(cs) {
+                    out.push((origin, meshes.add(mesh), mat.clone()));
+                }
+            } else if let Some(mesh) = b.build() {
+                out.push((Vec3::ZERO, meshes.add(mesh), mat));
+            }
+        }
+        out
+    }
+
+    /// Bake every non-empty batch, splitting heavy batches into spatial chunks
+    /// while keeping small batches as one draw call. Ultra-heavy batches
+    /// (`vertex_count >= heavy_min_vertices`, e.g. architectural trim) use
+    /// `heavy_chunk_size` for tighter occlusion & frustum culling.
+    pub fn finish_chunked_tiered(
+        self,
+        meshes: &mut Assets<Mesh>,
+        chunk_size: f32,
+        min_vertices: usize,
+        heavy_chunk_size: f32,
+        heavy_min_vertices: usize,
+    ) -> Vec<(Vec3, Handle<Mesh>, Handle<StandardMaterial>)> {
+        self.finish_chunked_by(meshes, |_, verts| {
+            if heavy_chunk_size > 0.0 && verts >= heavy_min_vertices {
+                heavy_chunk_size
+            } else if chunk_size > 0.0 && verts >= min_vertices {
+                chunk_size
+            } else {
+                0.0
+            }
+        })
+    }
+
     /// Bake every non-empty batch, splitting heavy batches (`vertex_count >= min_vertices`)
     /// into `chunk_size` m XZ spatial chunks while keeping small batches as one draw call.
     pub fn finish_chunked(
@@ -274,17 +342,7 @@ impl MaterialBatches {
         chunk_size: f32,
         min_vertices: usize,
     ) -> Vec<(Vec3, Handle<Mesh>, Handle<StandardMaterial>)> {
-        let mut out = Vec::new();
-        for (mat, b) in self.batches {
-            if chunk_size > 0.0 && b.vertex_count() >= min_vertices {
-                for (origin, mesh) in b.split_into_chunks(chunk_size) {
-                    out.push((origin, meshes.add(mesh), mat.clone()));
-                }
-            } else if let Some(mesh) = b.build() {
-                out.push((Vec3::ZERO, meshes.add(mesh), mat));
-            }
-        }
-        out
+        self.finish_chunked_tiered(meshes, chunk_size, min_vertices, chunk_size, min_vertices)
     }
 }
 

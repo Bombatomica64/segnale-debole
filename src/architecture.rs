@@ -393,29 +393,60 @@ pub fn pilaster_slots(g: &LevelGrid) -> Vec<(WallFace, i32)> {
 }
 
 /// Baseboards, crown trim / atrium parapets and corner pilasters / relay ribs.
+/// Contiguous coplanar wall faces with matching floor/roof heights are merged
+/// into single continuous runs (untextured solid metal `trim`, 100% identical
+/// silhouette with ~4× fewer vertices & triangles).
 fn build_wall_trim(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
-    for f in wall_faces(g) {
-        let Some(y0) = face_floor(g, f) else { continue };
-        let top = face_top(g, f);
-        let fr = f.frame(y0);
-        let into_wall = Vec3::new(f.side.x as f32, 0.0, f.side.y as f32);
+    let mut faces: Vec<(WallFace, f32, f32, bool)> = wall_faces(g)
+        .into_iter()
+        .filter_map(|f| Some((f, face_floor(g, f)?, face_top(g, f), g.is_roof_open(f.cell))))
+        .collect();
+    // Group by (side, axis_coord, floor_y_mm, top_y_mm, open_roof) and sort along perp axis.
+    let key_of = |f: WallFace, y0: f32, top: f32, open: bool| -> (i32, i32, i32, i32, i32, bool, i32) {
+        let p = f.perp();
+        let line = f.cell.x * f.side.x + f.cell.y * f.side.y;
+        let along = f.cell.x * p.x + f.cell.y * p.y;
+        (f.side.x, f.side.y, line, (y0 * 1000.0).round() as i32, (top * 1000.0).round() as i32, open, along)
+    };
+    faces.sort_unstable_by_key(|&(f, y0, top, open)| key_of(f, y0, top, open));
+
+    let mut i = 0;
+    while i < faces.len() {
+        let (f0, y0, top, open_roof) = faces[i];
+        let k0 = key_of(f0, y0, top, open_roof);
+        let mut j = i + 1;
+        while j < faces.len() {
+            let (fj, yj, tj, oj) = faces[j];
+            let kj = key_of(fj, yj, tj, oj);
+            if kj.0 == k0.0 && kj.1 == k0.1 && kj.2 == k0.2 && kj.3 == k0.3 && kj.4 == k0.4 && kj.5 == k0.5 && kj.6 == k0.6 + (j - i) as i32 {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let run_len = (j - i) as f32;
+        let span = run_len * CELL_SIZE;
+        let perp = f0.perp();
+        let shift = Vec3::new(perp.x as f32, 0.0, perp.y as f32) * ((run_len - 1.0) * 0.5 * CELL_SIZE);
+        let into_wall = Vec3::new(f0.side.x as f32, 0.0, f0.side.y as f32);
+        let fr = Transform::from_translation(f0.anchor() + shift + Vec3::Y * y0).with_rotation(f0.frame(0.0).rotation);
+        let ft = Transform::from_translation(f0.anchor() + shift + Vec3::Y * top).with_rotation(f0.frame(0.0).rotation);
         // Skirting: back faces against the wall and bottoms are never seen.
         let hidden = |n: Vec3| n.dot(into_wall) < 0.5 && n.y > -0.5;
-        b.trim.append_filtered(&m.cube, &fr.mul_transform(bx(Vec3::new(CELL_SIZE, 0.22, 0.07), Vec3::new(0.0, 0.11, 0.035))), hidden);
-        b.trim.append_filtered(&m.cube, &fr.mul_transform(bx(Vec3::new(CELL_SIZE, 0.06, 0.045), Vec3::new(0.0, 0.25, 0.0225))), hidden);
-        let open_roof = g.is_roof_open(f.cell);
-        let ft = f.frame(top);
+        b.trim.append_filtered(&m.cube, &fr.mul_transform(bx(Vec3::new(span, 0.22, 0.07), Vec3::new(0.0, 0.11, 0.035))), hidden);
+        b.trim.append_filtered(&m.cube, &fr.mul_transform(bx(Vec3::new(span, 0.06, 0.045), Vec3::new(0.0, 0.25, 0.0225))), hidden);
         if open_roof {
             // Heavy roof-edge parapet girder + lower flange, mid-height ledge belt.
-            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(CELL_SIZE, 0.5, 0.3), Vec3::new(0.0, -0.25, 0.15))), hidden);
-            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(CELL_SIZE, 0.1, 0.2), Vec3::new(0.0, -0.62, 0.1))), hidden);
-            let belt = f.frame(CEILING_HEIGHT);
-            b.trim.append_filtered(&m.cube, &belt.mul_transform(bx(Vec3::new(CELL_SIZE, 0.2, 0.14), Vec3::new(0.0, 0.0, 0.07))), hidden);
+            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(span, 0.5, 0.3), Vec3::new(0.0, -0.25, 0.15))), hidden);
+            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(span, 0.1, 0.2), Vec3::new(0.0, -0.62, 0.1))), hidden);
+            let belt = Transform::from_translation(f0.anchor() + shift + Vec3::Y * CEILING_HEIGHT).with_rotation(f0.frame(0.0).rotation);
+            b.trim.append_filtered(&m.cube, &belt.mul_transform(bx(Vec3::new(span, 0.2, 0.14), Vec3::new(0.0, 0.0, 0.07))), hidden);
         } else {
             // Stepped crown molding: CEILING_HEIGHT - 0.30 .. CEILING_HEIGHT.
-            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(CELL_SIZE, 0.18, 0.16), Vec3::new(0.0, -0.09, 0.08))), hidden);
-            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(CELL_SIZE, 0.12, 0.09), Vec3::new(0.0, -0.24, 0.045))), hidden);
+            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(span, 0.18, 0.16), Vec3::new(0.0, -0.09, 0.08))), hidden);
+            b.trim.append_filtered(&m.cube, &ft.mul_transform(bx(Vec3::new(span, 0.12, 0.09), Vec3::new(0.0, -0.24, 0.045))), hidden);
         }
+        i = j;
     }
     for (f, s) in pilaster_slots(g) {
         let y0 = face_floor(g, f).unwrap_or(0.0);
@@ -430,7 +461,7 @@ fn build_wall_trim(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
         let fr = f.frame(y0);
         let u = s as f32 * CELL_SIZE * 0.5;
         let tf = fr.mul_transform(bx(Vec3::new(1.0, h, 1.0), Vec3::new(u, BASEBOARD_HEIGHT + h * 0.5, 0.07)));
-        b.trim.append_filtered(&m.rib, &tf, |n| n.dot(into_wall) < 0.5);
+        b.trim.append_filtered(&m.rib, &tf, |n| n.dot(into_wall) < 0.5 && n.y > -0.9);
         if open_roof {
             // Tall relay rib: glowing signal seam up its face.
             let seam = h - 1.2;
@@ -482,6 +513,9 @@ fn walled_side(g: &LevelGrid, c: IVec2, along_x: bool) -> Option<IVec2> {
 fn build_overhead(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
     let id = Transform::IDENTITY;
     let fl = 0.06;
+    // Collect corridor conduit segments and merge contiguous collinear runs into
+    // single cylinders (exact same visual geometry, ~4× fewer pipe triangles).
+    let mut conduits: Vec<(bool, i32, i32, i32, i32)> = Vec::new();
     for z in 0..g.depth {
         for x in 0..g.width {
             let c = IVec2::new(x, z);
@@ -496,26 +530,24 @@ fn build_overhead(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
             if covered(g, prev) {
                 let edge = if along_x_beam { center.with_z(z as f32 * CELL_SIZE) } else { center.with_x(x as f32 * CELL_SIZE) };
                 let size = |w: f32, h: f32| if along_x_beam { Vec3::new(CELL_SIZE, h, w) } else { Vec3::new(w, h, CELL_SIZE) };
+                // Top flange top face is flush against the solid ceiling; web top/bottom
+                // are buried inside the flanges.
                 put_box(b, ArchSlot::Trim, m, &id, size(0.32, fl), edge.with_y(TRUSS_BOTTOM + fl * 0.5));
-                put_box(b, ArchSlot::Trim, m, &id, size(0.06, 0.35 - 2.0 * fl), edge.with_y(TRUSS_BOTTOM + 0.175));
-                put_box(b, ArchSlot::Trim, m, &id, size(0.32, fl), edge.with_y(TRUSS_BOTTOM + 0.35 - fl * 0.5));
+                b.trim.append_filtered(&m.cube, &bx(size(0.06, 0.35 - 2.0 * fl), edge.with_y(TRUSS_BOTTOM + 0.175)), |n| n.y.abs() < 0.5);
+                b.trim.append_filtered(&m.cube, &bx(size(0.32, fl), edge.with_y(TRUSS_BOTTOM + 0.35 - fl * 0.5)), |n| n.y < 0.5);
             }
             // Conduits run along straight corridors, hugging the flanking wall
             // (1-wide runs walled on both sides keep the +lateral offset).
             if let Some(along_x) = axis {
-                let (rot, lateral, run) = if along_x {
-                    (Quat::from_rotation_z(FRAC_PI_2), Vec3::Z, Vec3::X)
+                let (rot, lateral_iv, run) = if along_x {
+                    (Quat::from_rotation_z(FRAC_PI_2), walled_side(g, c, true).unwrap_or(IVec2::Y), Vec3::X)
                 } else {
-                    (Quat::from_rotation_x(FRAC_PI_2), Vec3::X, Vec3::Z)
+                    (Quat::from_rotation_x(FRAC_PI_2), walled_side(g, c, false).unwrap_or(IVec2::X), Vec3::Z)
                 };
-                let lateral = match walled_side(g, c, along_x) {
-                    Some(w) => Vec3::new(w.x as f32, 0.0, w.y as f32),
-                    None => lateral,
-                };
+                let lateral = Vec3::new(lateral_iv.x as f32, 0.0, lateral_iv.y as f32);
                 let main = center + lateral * 1.25 + Vec3::Y * CONDUIT_Y;
-                b.put(ArchSlot::Trim, &m.pipe, &id, Transform::from_translation(main).with_rotation(rot).with_scale(Vec3::new(1.0, CELL_SIZE, 1.0)));
-                let thin = center + lateral * 1.55 + Vec3::Y * (CONDUIT_Y + 0.02);
-                b.put(ArchSlot::Plate, &m.thin_pipe, &id, Transform::from_translation(thin).with_rotation(rot).with_scale(Vec3::new(0.8, CELL_SIZE, 0.8)));
+                let (line, along) = if along_x { (z, x) } else { (x, z) };
+                conduits.push((along_x, line, lateral_iv.x, lateral_iv.y, along));
                 // Flange collars: one on the cell seam, one mid-run support.
                 for u in [-CELL_SIZE * 0.5, 0.9] {
                     let at = main + run * u;
@@ -524,14 +556,41 @@ fn build_overhead(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
             }
         }
     }
+    conduits.sort_unstable();
+    let mut ci = 0;
+    while ci < conduits.len() {
+        let (along_x, line, lx, lz, a0) = conduits[ci];
+        let mut cj = ci + 1;
+        while cj < conduits.len() {
+            let (ax, ln, x2, z2, aj) = conduits[cj];
+            if ax == along_x && ln == line && x2 == lx && z2 == lz && aj == a0 + (cj - ci) as i32 {
+                cj += 1;
+            } else {
+                break;
+            }
+        }
+        let run_cells = (cj - ci) as f32;
+        let mid_along = (a0 as f32 + run_cells * 0.5) * CELL_SIZE;
+        let line_world = (line as f32 + 0.5) * CELL_SIZE;
+        let center = if along_x { Vec3::new(mid_along, 0.0, line_world) } else { Vec3::new(line_world, 0.0, mid_along) };
+        let (rot, run) = if along_x { (Quat::from_rotation_z(FRAC_PI_2), Vec3::X) } else { (Quat::from_rotation_x(FRAC_PI_2), Vec3::Z) };
+        let lateral = Vec3::new(lx as f32, 0.0, lz as f32);
+        let main = center + lateral * 1.25 + Vec3::Y * CONDUIT_Y;
+        let thin = center + lateral * 1.55 + Vec3::Y * (CONDUIT_Y + 0.02);
+        let not_cap = |n: Vec3| n.dot(run).abs() < 0.5;
+        let len = run_cells * CELL_SIZE;
+        b.trim.append_filtered(&m.pipe, &Transform::from_translation(main).with_rotation(rot).with_scale(Vec3::new(1.0, len, 1.0)), not_cap);
+        b.plate.append_filtered(&m.thin_pipe, &Transform::from_translation(thin).with_rotation(rot).with_scale(Vec3::new(0.8, len, 0.8)), not_cap);
+        ci = cj;
+    }
 }
 
 /// Dark metal bezel + cage around every ceiling lamp strip.
 fn build_lamp_cages(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
     for l in &g.lights {
         let f = Transform::from_translation(Vec3::new((l.x as f32 + 0.5) * CELL_SIZE, CEILING_HEIGHT - 0.15, (l.y as f32 + 0.5) * CELL_SIZE));
-        // Mounting plate flush under the ceiling, bezel rails, cage bars.
-        put_box(b, ArchSlot::Trim, m, &f, Vec3::new(1.24, 0.05, 0.64), Vec3::new(0.0, 0.125, 0.0));
+        // Mounting plate flush under the ceiling (top face hidden), bezel rails, cage bars.
+        b.trim.append_filtered(&m.cube, &f.mul_transform(bx(Vec3::new(1.24, 0.05, 0.64), Vec3::new(0.0, 0.125, 0.0))), |n| n.y < 0.5);
         for s in [-1.0f32, 1.0] {
             put_box(b, ArchSlot::Trim, m, &f, Vec3::new(1.12, 0.18, 0.06), Vec3::new(0.0, 0.0, s * 0.24));
             put_box(b, ArchSlot::Trim, m, &f, Vec3::new(0.06, 0.18, 0.54), Vec3::new(s * 0.56, 0.0, 0.0));
@@ -584,8 +643,9 @@ fn build_catwalk_structure(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
                 // Frame on the slab side: +Z out of the plate.
                 let face = WallFace { cell: c + o, side: -o };
                 let fr = face.frame(0.0);
-                put_box(b, ArchSlot::Trim, m, &fr, Vec3::new(CELL_SIZE, 0.32, 0.08), Vec3::new(0.0, h - 0.18, 0.04));
-                put_box(b, ArchSlot::Accent, m, &fr, Vec3::new(CELL_SIZE - 0.3, 0.03, 0.02), Vec3::new(0.0, h - 0.06, 0.09));
+                let into_plate = Vec3::new(-o.x as f32, 0.0, -o.y as f32);
+                b.trim.append_filtered(&m.cube, &fr.mul_transform(bx(Vec3::new(CELL_SIZE, 0.32, 0.08), Vec3::new(0.0, h - 0.18, 0.04))), |n| n.dot(into_plate) < 0.5);
+                b.accent.append_filtered(&m.cube, &fr.mul_transform(bx(Vec3::new(CELL_SIZE - 0.3, 0.03, 0.02), Vec3::new(0.0, h - 0.06, 0.09))), |n| n.dot(into_plate) < 0.5);
                 let span = (h - 0.34) - base;
                 if span > 0.6 {
                     for (u, a) in [(-1.0f32, 0.42f32), (1.0, -0.42)] {
@@ -596,9 +656,9 @@ fn build_catwalk_structure(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
                         b.put(ArchSlot::Trim, &m.cube, &fr, tf);
                     }
                 }
-                // Curb on the deck, just inside the edge.
+                // Curb on the deck, just inside the edge (bottom flush on deck).
                 let deck = WallFace { cell: c, side: o };
-                put_box(b, ArchSlot::Trim, m, &deck.frame(h), Vec3::new(CELL_SIZE, CURB_HEIGHT, 0.1), Vec3::new(0.0, CURB_HEIGHT * 0.5, 0.05));
+                b.trim.append_filtered(&m.cube, &deck.frame(h).mul_transform(bx(Vec3::new(CELL_SIZE, CURB_HEIGHT, 0.1), Vec3::new(0.0, CURB_HEIGHT * 0.5, 0.05))), |n| n.y > -0.5);
             }
         }
     }
@@ -1382,10 +1442,14 @@ fn build_ceiling_ducts(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
     }
     // Tops of the duct bodies face the ceiling: never seen, skip them.
     let below = |n: Vec3| n.y < 0.5;
-    for (c, along_x, lat) in runs {
+    // Collect continuous duct/tray spans for greedy collinear run-merging.
+    let mut merged: Vec<(bool, i32, i32, i32, i32)> = Vec::with_capacity(runs.len());
+    for (c, along_x, lat_iv) in runs {
         let center = g.cell_center(c).with_y(0.0);
-        let lat = Vec3::new(lat.x as f32, 0.0, lat.y as f32);
+        let lat = Vec3::new(lat_iv.x as f32, 0.0, lat_iv.y as f32);
         debug_assert!(lat.dot(if along_x { Vec3::Z } else { Vec3::X }).abs() > 0.5);
+        let (line, along) = if along_x { (c.y, c.x) } else { (c.x, c.y) };
+        merged.push((along_x, line, lat_iv.x, lat_iv.y, along));
         // Local frame: +X along the run (either way: the run is symmetric),
         // +Y up, +Z toward the walled side (right-handed).
         let fr = Transform::from_translation(center).with_rotation(Quat::from_mat3(&Mat3::from_cols(Vec3::Y.cross(lat), Vec3::Y, lat)));
@@ -1394,8 +1458,7 @@ fn build_ceiling_ducts(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
             if filter { b.slot(slot).append_filtered(&m.cube, &tf, below) } else { b.slot(slot).append(&m.cube, &tf) }
         };
         let half = CELL_SIZE * 0.5;
-        // HVAC duct on the open side, its hangers and joint straps.
-        put(ArchSlot::Plate, Vec3::new(CELL_SIZE, 0.46, 0.72), Vec3::new(0.0, 6.2, -1.0), true);
+        // Per-cell joint straps, hangers, diffuser grille, and tray status LED.
         put(ArchSlot::Trim, Vec3::new(0.1, 0.52, 0.78), Vec3::new(-half + 0.12, 6.2, -1.0), true);
         // Strap + hangers sit 1.3 m along the run: clear of the ceiling lamp
         // cages on the cell center and the I-beams on the cell edge.
@@ -1405,19 +1468,61 @@ fn build_ceiling_ducts(g: &LevelGrid, m: &ArchMeshes, b: &mut ArchBatches) {
         }
         // Louvered diffuser grille on the underside.
         put(ArchSlot::Trim, Vec3::new(0.9, 0.02, 0.5), Vec3::new(-0.9, 5.96, -1.0), false);
-        // Cable tray toward the wall, under the M16 conduit.
-        put(ArchSlot::Trim, Vec3::new(CELL_SIZE, 0.03, 0.42), Vec3::new(0.0, 5.76, 1.48), false);
-        for zz in [1.27f32, 1.69] {
-            put(ArchSlot::Trim, Vec3::new(CELL_SIZE, 0.12, 0.025), Vec3::new(0.0, 5.82, zz), false);
-        }
-        b.put(ArchSlot::Plate, &m.thin_pipe, &fr, Transform::from_xyz(0.0, 5.83, 1.42).with_rotation(Quat::from_rotation_z(FRAC_PI_2)).with_scale(Vec3::new(0.9, CELL_SIZE, 0.9)));
-        b.put(ArchSlot::Plate, &m.thin_pipe, &fr, Transform::from_xyz(0.0, 5.82, 1.56).with_rotation(Quat::from_rotation_z(FRAC_PI_2)).with_scale(Vec3::new(0.7, CELL_SIZE, 0.7)));
-        let mut put = |slot: ArchSlot, size: Vec3, at: Vec3| b.put(slot, &m.cube, &fr, bx(size, at));
-        put(ArchSlot::Trim, Vec3::new(0.04, CEILING_HEIGHT - 5.85, 0.04), Vec3::new(-1.2, (CEILING_HEIGHT + 5.85) * 0.5, 1.72));
+        put(ArchSlot::Trim, Vec3::new(0.04, CEILING_HEIGHT - 5.85, 0.04), Vec3::new(-1.2, (CEILING_HEIGHT + 5.85) * 0.5, 1.72), false);
         // Subtle status LED on every fourth tray segment (keeps Solari RT emissive budget roomy).
         if (c.x + c.y).rem_euclid(4) == 0 {
-            put(ArchSlot::Accent, Vec3::new(0.06, 0.03, 0.01), Vec3::new(0.9, 5.82, 1.25));
+            put(ArchSlot::Accent, Vec3::new(0.06, 0.03, 0.01), Vec3::new(0.9, 5.82, 1.25), false);
         }
+    }
+    // Emit merged collinear spans for the continuous HVAC duct, cable tray, rails, and tray pipes.
+    merged.sort_unstable();
+    let mut i = 0;
+    while i < merged.len() {
+        let (along_x, line, lx, lz, a0) = merged[i];
+        let mut j = i + 1;
+        while j < merged.len() {
+            let (ax, ln, x2, z2, aj) = merged[j];
+            if ax == along_x && ln == line && x2 == lx && z2 == lz && aj == a0 + (j - i) as i32 {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let run_cells = (j - i) as f32;
+        let len = run_cells * CELL_SIZE;
+        let mid_along = (a0 as f32 + run_cells * 0.5) * CELL_SIZE;
+        let line_world = (line as f32 + 0.5) * CELL_SIZE;
+        let center = if along_x { Vec3::new(mid_along, 0.0, line_world) } else { Vec3::new(line_world, 0.0, mid_along) };
+        let lat = Vec3::new(lx as f32, 0.0, lz as f32);
+        let run_dir = Vec3::Y.cross(lat);
+        let fr = Transform::from_translation(center).with_rotation(Quat::from_mat3(&Mat3::from_cols(run_dir, Vec3::Y, lat)));
+        // Continuous HVAC duct body (Plate): repeat U along the run length.
+        b.plate.append_filtered_uv_scale(
+            &m.cube,
+            &fr.mul_transform(bx(Vec3::new(len, 0.46, 0.72), Vec3::new(0.0, 6.2, -1.0))),
+            Vec2::new(run_cells, 1.0),
+            below,
+        );
+        // Continuous cable tray floor + side rails (untextured Trim).
+        b.put(ArchSlot::Trim, &m.cube, &fr, bx(Vec3::new(len, 0.03, 0.42), Vec3::new(0.0, 5.76, 1.48)));
+        for zz in [1.27f32, 1.69] {
+            b.put(ArchSlot::Trim, &m.cube, &fr, bx(Vec3::new(len, 0.12, 0.025), Vec3::new(0.0, 5.82, zz)));
+        }
+        // Continuous tray cables (thin_pipe): skip buried end caps, repeat V along run.
+        let not_cap = |n: Vec3| n.dot(run_dir).abs() < 0.5;
+        b.plate.append_filtered_uv_scale(
+            &m.thin_pipe,
+            &fr.mul_transform(Transform::from_xyz(0.0, 5.83, 1.42).with_rotation(Quat::from_rotation_z(FRAC_PI_2)).with_scale(Vec3::new(0.9, len, 0.9))),
+            Vec2::new(1.0, run_cells),
+            not_cap,
+        );
+        b.plate.append_filtered_uv_scale(
+            &m.thin_pipe,
+            &fr.mul_transform(Transform::from_xyz(0.0, 5.82, 1.56).with_rotation(Quat::from_rotation_z(FRAC_PI_2)).with_scale(Vec3::new(0.7, len, 0.7))),
+            Vec2::new(1.0, run_cells),
+            not_cap,
+        );
+        i = j;
     }
 }
 

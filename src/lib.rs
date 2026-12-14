@@ -23,13 +23,18 @@ pub mod fx;
 pub mod gamepad;
 pub mod hud;
 pub mod hud_fx;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+pub mod latency;
 pub mod leaderboard;
 pub mod ui_kit;
 pub mod level;
 pub mod lifecycle;
 pub mod mesh_batch;
+pub mod occlusion;
 pub mod onboarding;
 pub mod perf;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+pub mod perf_trace;
 pub mod meta;
 pub mod menu_scene;
 pub mod meta_ui;
@@ -111,7 +116,9 @@ impl Plugin for CoreGameplayPlugin {
             // Milestone 33: Phone Punch / parry / barrel launch + Camera Flash Strobe.
             .add_plugins(phone_combat::PhoneCombatPlugin)
             // Milestone 37: touch controls (Android APK + mobile web).
-            .add_plugins(touch::TouchPlugin);
+            .add_plugins(touch::TouchPlugin)
+            // Conservative 2D grid occlusion culling (PVS) on LevelGrid.
+            .add_plugins(occlusion::OcclusionPlugin);
     }
 }
 
@@ -142,7 +149,7 @@ impl Plugin for GamePlugin {
         // Env-driven dev hooks (PNG screenshot tours, playtest bot) are
         // desktop tooling; Android and wasm32 have no env or `png` feature.
         #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-        app.add_plugins(dev::DevPlugin);
+        app.add_plugins((dev::DevPlugin, latency::LowLatencyPacingPlugin, perf_trace::PerfTracePlugin));
         // Controllers and the mouse reach Bevy through the JNI bridge.
         #[cfg(target_os = "android")]
         app.add_plugins(android_input::AndroidInputPlugin);

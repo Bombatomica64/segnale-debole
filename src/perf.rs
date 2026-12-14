@@ -27,6 +27,39 @@ pub const FRAME_WINDOW: usize = 120;
 /// Overlay text refresh period (4 Hz).
 pub const OVERLAY_REFRESH_SECS: f32 = 0.25;
 
+/// Adapter-validated early-Z depth prepass policy for the world camera.
+/// Enabled on hardware GPUs (desktop raster, non-RT), disabled on software CPU
+/// adapters (`DeviceType::Cpu`, where running vertex shaders + 14-bone skinning
+/// twice costs more than fragment overdraw), mobile/web, and ray tracing.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderDepthPrepass(pub bool);
+
+impl Default for RenderDepthPrepass {
+    fn default() -> Self {
+        RenderDepthPrepass(!IS_MOBILE_OR_WEB)
+    }
+}
+
+/// Pure policy helper for [`RenderDepthPrepass`].
+pub fn select_depth_prepass(
+    is_mobile_or_web: bool,
+    raytracing: bool,
+    is_cpu_adapter: bool,
+    no_prepass_env: Option<&str>,
+    force_prepass_env: Option<&str>,
+) -> bool {
+    if is_mobile_or_web || raytracing {
+        return false;
+    }
+    if matches!(no_prepass_env.map(str::trim), Some(v) if v == "1" || v.eq_ignore_ascii_case("true")) {
+        return false;
+    }
+    if matches!(force_prepass_env.map(str::trim), Some(v) if v == "1" || v.eq_ignore_ascii_case("true")) {
+        return true;
+    }
+    !is_cpu_adapter
+}
+
 /// Adapter-validated MSAA level shared by every 3D camera (menu, world, and
 /// viewmodel overlay). Defaults to [`Msaa::Sample2`] when 2× multisampling is
 /// supported for both color and depth render targets, and falls back to
@@ -209,6 +242,7 @@ impl Plugin for PerfPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PerfSettings>()
             .init_resource::<RenderMsaa>()
+            .init_resource::<RenderDepthPrepass>()
             .init_resource::<FrameStats>()
             .add_systems(PreUpdate, perf_hotkeys.after(bevy::input::InputSystems))
             .add_systems(PostUpdate, apply_present_mode);
@@ -230,6 +264,18 @@ impl Plugin for PerfPlugin {
             info!("perf: MSAA selected {:?} (adapter 2x support: {})", chosen, supports_2x);
         }
         app.insert_resource(RenderMsaa(chosen));
+
+        let is_cpu_adapter = app
+            .world()
+            .get_resource::<RenderAdapter>()
+            .is_some_and(|a| format!("{:?}", a.get_info().device_type) == "Cpu");
+        let no_prepass_env = std::env::var(crate::player::NO_PREPASS_ENV).ok();
+        let force_prepass_env = std::env::var("SEGNALE_PREPASS").ok();
+        let prepass = select_depth_prepass(IS_MOBILE_OR_WEB, rt, is_cpu_adapter, no_prepass_env.as_deref(), force_prepass_env.as_deref());
+        if app.world().contains_resource::<RenderAdapter>() {
+            info!("perf: DepthPrepass selected {} (cpu_adapter: {})", prepass, is_cpu_adapter);
+        }
+        app.insert_resource(RenderDepthPrepass(prepass));
     }
 }
 
@@ -420,5 +466,18 @@ mod tests {
         assert_eq!(crate::level::MAX_CONSTRAINED_LIGHTS, 12);
         assert_eq!(crate::level::point_light_cap(IS_MOBILE_OR_WEB).is_some(), IS_MOBILE_OR_WEB);
         assert_eq!(PerfSettings::default().vsync, IS_MOBILE_OR_WEB);
+    }
+
+    #[test]
+    fn depth_prepass_adapts_to_adapter_and_env() {
+        // Hardware GPU desktop: on by default; SEGNALE_NO_PREPASS=1 disables.
+        assert!(select_depth_prepass(false, false, false, None, None));
+        assert!(!select_depth_prepass(false, false, false, Some("1"), None));
+        // Software CPU adapter: off by default; SEGNALE_PREPASS=1 forces on.
+        assert!(!select_depth_prepass(false, false, true, None, None));
+        assert!(select_depth_prepass(false, false, true, None, Some("1")));
+        // Mobile/web and ray tracing: always off.
+        assert!(!select_depth_prepass(true, false, false, None, Some("1")));
+        assert!(!select_depth_prepass(false, true, false, None, Some("1")));
     }
 }

@@ -3203,7 +3203,7 @@ fn enemy_visuals(
     ea: Res<EnemyAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut enemies: Query<(&mut Enemy, &Transform, &EnemyLook, Option<&PingMarked>, &Children, Option<&EnemyRig>, Option<&crate::boss::BossState>)>,
-    mut bodies: Query<&mut Transform, (With<EnemyBody>, Without<EnrageHalo>, Without<FiendFieldRing>, Without<Enemy>)>,
+    mut bodies: Query<(&mut Transform, &Visibility), (With<EnemyBody>, Without<EnrageHalo>, Without<FiendFieldRing>, Without<Enemy>)>,
     mut rigs: Query<(&mut Transform, &mut RigPivot), (Without<EnemyBody>, Without<EnrageHalo>, Without<FiendFieldRing>, Without<Enemy>)>,
     mut halos: Query<(&mut Transform, &mut Visibility), (With<EnrageHalo>, Without<EnemyBody>, Without<FiendFieldRing>, Without<Enemy>)>,
     mut fiend_rings: Query<&mut Transform, (With<FiendFieldRing>, Without<EnemyBody>, Without<EnrageHalo>, Without<Enemy>)>,
@@ -3228,51 +3228,59 @@ fn enemy_visuals(
             tick_enemy_anim(&mut e, dt);
         }
         let e = &*e;
-        let input = EnemyAnimInput::from_enemy(e, boss, t);
-        if let Some(rig) = rig {
-            for pe in rig.pivots.iter().flatten() {
-                if let Ok((mut tf, mut rp)) = rigs.get_mut(*pe) {
-                    apply_rig_pose(&mut tf, &mut rp, e.kind, &input, dt);
+        let occluded = children.iter().any(|c| bodies.get(c).is_ok_and(|(_, v)| *v == Visibility::Hidden));
+        if !occluded {
+            let input = EnemyAnimInput::from_enemy(e, boss, t);
+            if let Some(rig) = rig {
+                for pe in rig.pivots.iter().flatten() {
+                    if let Ok((mut tf, mut rp)) = rigs.get_mut(*pe) {
+                        apply_rig_pose(&mut tf, &mut rp, e.kind, &input, dt);
+                    }
                 }
             }
-        }
-        // Stride / hover + attack recoil + directional hit-stagger on the
-        // visual body pivot (never the root: hit spheres stay put), plus the
-        // lock-on lean / barrage roar of the two signature charges.
-        let stunned = if input.stunned { 0.0 } else { 1.0 };
-        let pose = body_pose(e, root_tf.rotation).add(charge_pose(e.kind, input.sniper_lock * stunned, input.boss_telegraph * stunned)).bounded();
-        for c in children.iter() {
-            if let Ok(mut b) = bodies.get_mut(c) {
-                let stun = if e.stun_timer > 0.0 { (t * 40.0).sin() * 0.08 } else { 0.0 };
-                let mut offset = pose.offset;
-                let mut scale = Vec3::ONE;
-                // Phase Stalker shimmer: glitchy jitter + stretch while charging a blink.
-                if e.blink_timer > 0.0 {
-                    let k = 1.0 - e.blink_timer / PHASE_BLINK_TELEGRAPH;
-                    offset.x += (t * 70.0).sin() * 0.12 * (0.4 + k);
-                    scale = Vec3::new(1.0 - 0.25 * k, 1.0 + 0.2 * k, 1.0 - 0.25 * k);
+            // Stride / hover + attack recoil + directional hit-stagger on the
+            // visual body pivot (never the root: hit spheres stay put), plus the
+            // lock-on lean / barrage roar of the two signature charges.
+            let stunned = if input.stunned { 0.0 } else { 1.0 };
+            let pose = body_pose(e, root_tf.rotation).add(charge_pose(e.kind, input.sniper_lock * stunned, input.boss_telegraph * stunned)).bounded();
+            for c in children.iter() {
+                if let Ok((mut b, _)) = bodies.get_mut(c) {
+                    let stun = if e.stun_timer > 0.0 { (t * 40.0).sin() * 0.08 } else { 0.0 };
+                    let mut offset = pose.offset;
+                    let mut scale = Vec3::ONE;
+                    // Phase Stalker shimmer: glitchy jitter + stretch while charging a blink.
+                    if e.blink_timer > 0.0 {
+                        let k = 1.0 - e.blink_timer / PHASE_BLINK_TELEGRAPH;
+                        offset.x += (t * 70.0).sin() * 0.12 * (0.4 + k);
+                        scale = Vec3::new(1.0 - 0.25 * k, 1.0 + 0.2 * k, 1.0 - 0.25 * k);
+                    }
+                    let rot = pose.rotation() * Quat::from_rotation_z(stun);
+                    if b.translation != offset {
+                        b.translation = offset;
+                    }
+                    if b.rotation != rot {
+                        b.rotation = rot;
+                    }
+                    if b.scale != scale {
+                        b.scale = scale;
+                    }
                 }
-                b.translation = offset;
-                b.rotation = pose.rotation() * Quat::from_rotation_z(stun);
-                if b.scale != scale {
-                    b.scale = scale;
+                if let Ok((mut htf, mut hvis)) = halos.get_mut(c) {
+                    let want = if e.enraged { Visibility::Inherited } else { Visibility::Hidden };
+                    if *hvis != want {
+                        *hvis = want;
+                    }
+                    if e.enraged {
+                        htf.rotation = Quat::from_euler(EulerRot::YXZ, t * 5.0 + e.phase, 0.45, (t * 8.0).sin() * 0.35);
+                        let s = 0.64 + 0.14 * (t * 14.0).sin().abs();
+                        htf.scale = Vec3::new(s, 0.28, s);
+                    }
                 }
-            }
-            if let Ok((mut htf, mut hvis)) = halos.get_mut(c) {
-                let want = if e.enraged { Visibility::Inherited } else { Visibility::Hidden };
-                if *hvis != want {
-                    *hvis = want;
+                if let Ok(mut rtf) = fiend_rings.get_mut(c) {
+                    let s = 2.6 + 0.45 * ((t * 3.5 + e.phase).sin() * 0.5 + 0.5);
+                    rtf.scale = Vec3::new(s, 0.32, s);
+                    rtf.rotation = Quat::from_rotation_y(t * 1.6);
                 }
-                if e.enraged {
-                    htf.rotation = Quat::from_euler(EulerRot::YXZ, t * 5.0 + e.phase, 0.45, (t * 8.0).sin() * 0.35);
-                    let s = 0.64 + 0.14 * (t * 14.0).sin().abs();
-                    htf.scale = Vec3::new(s, 0.28, s);
-                }
-            }
-            if let Ok(mut rtf) = fiend_rings.get_mut(c) {
-                let s = 2.6 + 0.45 * ((t * 3.5 + e.phase).sin() * 0.5 + 0.5);
-                rtf.scale = Vec3::new(s, 0.32, s);
-                rtf.rotation = Quat::from_rotation_y(t * 1.6);
             }
         }
         // Material tinting: swap to the shared state material (no per-demon materials).
@@ -4038,24 +4046,38 @@ fn animate_skinned_enemies(
     time: Res<Time>,
     mut frame: Local<u32>,
     player: Query<&Transform, (With<Player>, Without<crate::enemy_meshes::SkinnedJoint>)>,
-    enemies: Query<(Entity, &Transform, &Enemy, &crate::enemy_meshes::EnemySkeleton, Option<&crate::boss::BossState>), Without<crate::enemy_meshes::SkinnedJoint>>,
+    enemies: Query<(Entity, &Transform, &Enemy, &crate::enemy_meshes::EnemySkeleton, Option<&crate::boss::BossState>, &Children), Without<crate::enemy_meshes::SkinnedJoint>>,
+    bodies: Query<&Visibility, With<EnemyBody>>,
     mut joints: Query<&mut Transform, With<crate::enemy_meshes::SkinnedJoint>>,
 ) {
     *frame = frame.wrapping_add(1);
     let t = time.elapsed_secs();
-    let p_pos = player.iter().next().map(|tf| tf.translation);
+    let p_pose = player.iter().next().map(|tf| (tf.translation, tf.rotation * Vec3::NEG_Z));
     let mut poses = [Transform::IDENTITY; crate::enemy_meshes::MAX_SKIN_BONES];
-    for (ent, etf, e, skel, boss) in &enemies {
-        if let Some(pp) = p_pos
-            && etf.translation.distance_squared(pp) > 36.0 * 36.0
-            && (ent.index().index() ^ *frame) & 1 != 0
-        {
+    for (ent, etf, e, skel, boss, children) in &enemies {
+        // Skip occluded enemies completely (saves 14 bone updates + PostUpdate
+        // propagation + GPU joint upload per hidden demon).
+        if children.iter().any(|c| bodies.get(c).is_ok_and(|v| *v == Visibility::Hidden)) {
             continue;
+        }
+        if let Some((pp, pfwd)) = p_pose {
+            let delta = etf.translation - pp;
+            let dist_sq = delta.length_squared();
+            // Strictly behind the player's back plane (>2.5 m behind, >6 m away):
+            // cannot enter a <=110 deg frustum this frame.
+            if dist_sq > 6.0 * 6.0 && delta.dot(pfwd) < -2.5 {
+                continue;
+            }
+            if dist_sq > 36.0 * 36.0 && (ent.index().index() ^ *frame) & 1 != 0 {
+                continue;
+            }
         }
         let input = EnemyAnimInput::from_enemy(e, boss, t);
         let n = crate::enemy_meshes::compute_joint_transforms_into(e.kind, skel.rig_type, &input, &skel.rest_local, &mut poses);
         for (&je, &pose) in skel.joints.iter().zip(&poses[..n]) {
-            if let Ok(mut tf) = joints.get_mut(je) {
+            if let Ok(mut tf) = joints.get_mut(je)
+                && *tf != pose
+            {
                 *tf = pose;
             }
         }

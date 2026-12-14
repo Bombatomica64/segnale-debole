@@ -685,6 +685,7 @@ pub fn boot_progress(shown: f32, peak_pending: usize, pending: usize) -> f32 {
 fn enter_boot(
     mut commands: Commands,
     msaa: Option<Res<crate::perf::RenderMsaa>>,
+    render_prepass: Option<Res<crate::perf::RenderDepthPrepass>>,
     raytracing: Option<Res<crate::raytracing::RaytracingActive>>,
     tex: Option<Res<crate::ui_kit::UiKitTextures>>,
     baked: Option<Res<crate::baked_light::BakedLighting>>,
@@ -693,6 +694,7 @@ fn enter_boot(
     use crate::ui_kit::{ACID_DARK, ACID_GREEN, INK_BLACK};
     let msaa = msaa.map(|m| m.0).unwrap_or_default();
     let rt = raytracing.is_some_and(|r| r.0);
+    let depth_prepass = render_prepass.map_or_else(|| crate::player::world_depth_prepass_in_process(rt), |p| p.0);
     let scope = DespawnOnExit(AppState::CompilingShaders);
     // Same view keys as `player::spawn_player`'s PlayerCamera (Camera3d, MSAA,
     // perspective, optional early-Z depth prepass) and `weapons::spawn_viewmodels`' OverlayCamera.
@@ -704,7 +706,7 @@ fn enter_boot(
         Projection::Perspective(PerspectiveProjection { near: 0.05, far: 400.0, ..default() }),
         Transform::default(),
     ));
-    if crate::player::world_depth_prepass_in_process(rt) {
+    if depth_prepass {
         world_cam.insert((bevy::core_pipeline::prepass::DepthPrepass, bevy::pbr::NoDepthPrepassCopy));
     }
     let world_camera = world_cam.id();

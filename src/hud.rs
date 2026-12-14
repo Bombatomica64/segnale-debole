@@ -4339,21 +4339,25 @@ fn update_hud_boxes(
             }
         };
         match *b {
-            HudBox::DamageFlash => set_bg(&mut bg, Color::srgba(0.8, 0.0, 0.0, (0.45 - p.since_damage).max(0.0))),
+            HudBox::DamageFlash => {
+                let a = (0.45 - p.since_damage).max(0.0);
+                set_display(&mut node, a > 0.0);
+                if a > 0.0 {
+                    set_bg(&mut bg, Color::srgba(0.8, 0.0, 0.0, a));
+                }
+            }
             HudBox::DeadZoneFrame => {
+                set_display(&mut node, signal.in_dead_zone);
                 if signal.in_dead_zone {
                     let strength = if signal.bars == 0 { 1.0 } else { 0.6 };
                     set_bg(&mut bg, Color::srgba(0.4, 0.0, 0.0, 0.03 * strength));
-                } else {
-                    set_bg(&mut bg, Color::NONE);
                 }
             }
             HudBox::DeadZoneEdge => {
+                set_display(&mut node, signal.in_dead_zone);
                 if signal.in_dead_zone {
                     let strength = if signal.bars == 0 { 1.0 } else { 0.6 };
                     set_bg(&mut bg, Color::srgba(0.55, 0.03, 0.03, strength * (0.4 + 0.2 * (t * 3.0).sin())));
-                } else {
-                    set_bg(&mut bg, Color::NONE);
                 }
             }
             HudBox::FloorRail => {

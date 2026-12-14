@@ -1342,6 +1342,7 @@ pub fn cull_world_lights(
     players: Query<&Transform, With<crate::player::Player>>,
     mut lights: Query<(Entity, &mut CullableLight, Ref<GlobalTransform>, &mut PointLight, &mut Visibility)>,
     budget: Option<Res<PointLightBudget>>,
+    occlusion: Option<Res<crate::occlusion::GridOcclusion>>,
     mut scratch: Local<Vec<(f32, Entity)>>,
 ) {
     let Ok(ptf) = players.single() else { return };
@@ -1384,7 +1385,8 @@ pub fn cull_world_lights(
             Some(None) => false,
             Some(Some(limit)) => cmp_light_key(&(dist, entity), &limit).is_le(),
         };
-        let fade = if within_cap { c.fade_factor(dist) } else { 0.0 };
+        let pvs_visible = occlusion.as_deref().is_none_or(|occ| occ.is_light_visible(g.translation(), light.range));
+        let fade = if within_cap && pvs_visible { c.fade_factor(dist) } else { 0.0 };
         let target_vis = if fade > 0.0 && base > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != target_vis {
             *vis = target_vis;
@@ -1464,13 +1466,24 @@ impl LevelSourceMeshes {
 #[derive(Component)]
 pub struct LevelBatch;
 
-/// Default XZ chunk size (m) for heavy static level batches (override or set
-/// `0` via `SEGNALE_CHUNK_SIZE` on native builds for A/B testing).
+/// Default XZ chunk size (m) for medium static level batches (e.g. walls, ceiling/plate).
+/// Override or set `0` via `SEGNALE_CHUNK_SIZE` on native builds for A/B testing.
 pub const DEFAULT_LEVEL_CHUNK_SIZE: f32 = 32.0;
-/// Only split batches with at least this many vertices so small material
-/// batches (floors, lamps, accents) stay one draw call while the heavy
-/// trim (~288k verts) and wall (~52k verts) meshes frustum-cull cleanly.
+/// Finer XZ chunk size (m) for ultra-heavy static batches (`>= HEAVY_CHUNK_MIN_VERTICES`,
+/// i.e. architectural trim) for tighter 2D PVS occlusion & frustum culling while
+/// keeping total batches safely <= 96 across Floors 1–5.
+pub const HEAVY_LEVEL_CHUNK_SIZE: f32 = 24.0;
+/// Coarse XZ chunk size (m) for medium-light batches (`>= COARSE_CHUNK_MIN_VERTICES`,
+/// e.g. ceiling/plate ducts & props) so PVS/frustum culling can drop unseen rooms
+/// while keeping total floor batch count well below 96.
+pub const COARSE_LEVEL_CHUNK_SIZE: f32 = 32.0;
+/// Only split batches with at least this many vertices so tiny material
+/// batches (floors, lamps, accents) stay one draw call.
+pub const COARSE_CHUNK_MIN_VERTICES: usize = 8_000;
+/// Threshold above which a batch receives [`DEFAULT_LEVEL_CHUNK_SIZE`] (32 m).
 pub const LEVEL_CHUNK_MIN_VERTICES: usize = 16_000;
+/// Threshold above which a batch receives [`HEAVY_LEVEL_CHUNK_SIZE`] (24 m).
+pub const HEAVY_CHUNK_MIN_VERTICES: usize = 60_000;
 
 /// Effective spatial chunk size for static level geometry (`0.0` = unchunked).
 /// Desktop raster builds chunk heavy batches (`>= LEVEL_CHUNK_MIN_VERTICES`)
@@ -1557,6 +1570,120 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
     let src = LevelSourceMeshes::new();
     let mut batches = MaterialBatches::new();
 
+    // Greedy 2D meshing for horizontal slab top faces and ceiling undersides.
+    // Rectangles are aligned within 4x4-cell (16 m) tiles so they never straddle
+    // spatial chunks while preserving exact per-cell repeating UVs.
+    let w_cells = g.width as usize;
+    let d_cells = g.depth as usize;
+    let mut top_key: Vec<Option<(u8, i32, f32)>> = vec![None; w_cells * d_cells];
+    let mut ceil_mask: Vec<bool> = vec![false; w_cells * d_cells];
+    for z in 0..g.depth {
+        for x in 0..g.width {
+            let c = IVec2::new(x, z);
+            let idx = (z as usize) * w_cells + (x as usize);
+            let cell = g.cell(c);
+            if cell.is_wall() {
+                continue;
+            }
+            if !matches!(cell, Cell::Ramp { .. })
+                && let Some(top) = slab_top(cell)
+            {
+                let mat_kind = match cell {
+                    Cell::Floor { height } if height > 0.1 => 1u8,
+                    Cell::Floor { .. } => 0u8,
+                    Cell::AtriumFloor => 2u8,
+                    Cell::HazardPit => 3u8,
+                    Cell::Wall | Cell::Ramp { .. } => unreachable!(),
+                };
+                top_key[idx] = Some((mat_kind, (top * 1000.0).round() as i32, top));
+            }
+            if !g.is_roof_open(c) {
+                ceil_mask[idx] = true;
+            }
+        }
+    }
+    for z0 in 0..d_cells {
+        for x0 in 0..w_cells {
+            let Some((kind, h_mm, y)) = top_key[z0 * w_cells + x0] else { continue };
+            let x_lim = ((x0 / 4) + 1) * 4;
+            let z_lim = ((z0 / 4) + 1) * 4;
+            let mut x1 = x0 + 1;
+            while x1 < w_cells.min(x_lim)
+                && matches!(top_key[z0 * w_cells + x1], Some((k, hm, _)) if k == kind && hm == h_mm)
+            {
+                x1 += 1;
+            }
+            let mut z1 = z0 + 1;
+            'grow_z: while z1 < d_cells.min(z_lim) {
+                for x in x0..x1 {
+                    if !matches!(top_key[z1 * w_cells + x], Some((k, hm, _)) if k == kind && hm == h_mm) {
+                        break 'grow_z;
+                    }
+                }
+                z1 += 1;
+            }
+            for z in z0..z1 {
+                for x in x0..x1 {
+                    top_key[z * w_cells + x] = None;
+                }
+            }
+            let mat = match kind {
+                0 => &a.floor,
+                1 => &a.catwalk,
+                2 => &a.regolith,
+                _ => &a.lava,
+            };
+            let (wx0, wx1) = (x0 as f32 * CELL_SIZE, x1 as f32 * CELL_SIZE);
+            let (wz0, wz1) = (z0 as f32 * CELL_SIZE, z1 as f32 * CELL_SIZE);
+            let (rw, rd) = ((x1 - x0) as f32, (z1 - z0) as f32);
+            batches.batch(mat).push_quad(
+                [[wx0, y, wz0], [wx0, y, wz1], [wx1, y, wz1], [wx1, y, wz0]],
+                [0.0, 1.0, 0.0],
+                [[0.0, 0.0], [0.0, rd], [rw, rd], [rw, 0.0]],
+            );
+        }
+    }
+    for z0 in 0..d_cells {
+        for x0 in 0..w_cells {
+            if !ceil_mask[z0 * w_cells + x0] {
+                continue;
+            }
+            let x_lim = ((x0 / 4) + 1) * 4;
+            let z_lim = ((z0 / 4) + 1) * 4;
+            let mut x1 = x0 + 1;
+            while x1 < w_cells.min(x_lim) && ceil_mask[z0 * w_cells + x1] {
+                x1 += 1;
+            }
+            let mut z1 = z0 + 1;
+            'grow_cz: while z1 < d_cells.min(z_lim) {
+                for x in x0..x1 {
+                    if !ceil_mask[z1 * w_cells + x] {
+                        break 'grow_cz;
+                    }
+                }
+                z1 += 1;
+            }
+            for z in z0..z1 {
+                for x in x0..x1 {
+                    ceil_mask[z * w_cells + x] = false;
+                }
+            }
+            let (wx0, wx1) = (x0 as f32 * CELL_SIZE, x1 as f32 * CELL_SIZE);
+            let (wz0, wz1) = (z0 as f32 * CELL_SIZE, z1 as f32 * CELL_SIZE);
+            let (rw, rd) = ((x1 - x0) as f32, (z1 - z0) as f32);
+            batches.batch(&a.ceiling).push_quad(
+                [
+                    [wx0, CEILING_HEIGHT, wz0],
+                    [wx1, CEILING_HEIGHT, wz0],
+                    [wx1, CEILING_HEIGHT, wz1],
+                    [wx0, CEILING_HEIGHT, wz1],
+                ],
+                [0.0, -1.0, 0.0],
+                [[rw, 0.0], [0.0, 0.0], [0.0, rd], [rw, rd]],
+            );
+        }
+    }
+
     for z in 0..g.depth {
         for x in 0..g.width {
             let c = IVec2::new(x, z);
@@ -1589,23 +1716,28 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
                         Cell::HazardPit => &a.lava,
                         Cell::Wall => unreachable!(),
                     };
-                    let is_ramp = matches!(cell, Cell::Ramp { .. });
-                    let slab_h = top - SLAB_BOTTOM;
-                    let tf = Transform::from_translation(center.with_y(SLAB_BOTTOM + slab_h * 0.5)).with_scale(Vec3::new(1.0, slab_h, 1.0));
-                    // Hidden: the bottom, a ramp slab's top (under the wedge), and sides
-                    // against walls or equal-or-taller slabs.
-                    batches.batch(mat).append_filtered(&src.block, &tf, |n| {
-                        if n.y < -0.5 || (n.y > 0.5 && is_ramp) {
-                            return false;
-                        }
-                        match side_of(n) {
-                            Some(o) => {
-                                let nb = g.cell(c + o);
-                                !(nb.is_wall() || slab_top(nb).is_some_and(|t| t >= top))
-                            }
-                            None => true,
-                        }
+                    // Horizontal top face was emitted by the greedy 2D pass above;
+                    // only emit exposed vertical slab sides against lower neighbours.
+                    let has_exposed_side = RampDir::ALL.map(RampDir::offset).into_iter().any(|o| {
+                        let nb = g.cell(c + o);
+                        !(nb.is_wall() || slab_top(nb).is_some_and(|t| t >= top))
                     });
+                    if has_exposed_side {
+                        let slab_h = top - SLAB_BOTTOM;
+                        let tf = Transform::from_translation(center.with_y(SLAB_BOTTOM + slab_h * 0.5)).with_scale(Vec3::new(1.0, slab_h, 1.0));
+                        batches.batch(mat).append_filtered(&src.block, &tf, |n| {
+                            if n.y.abs() > 0.5 {
+                                return false;
+                            }
+                            match side_of(n) {
+                                Some(o) => {
+                                    let nb = g.cell(c + o);
+                                    !(nb.is_wall() || slab_top(nb).is_some_and(|t| t >= top))
+                                }
+                                None => false,
+                            }
+                        });
+                    }
                     if let Cell::Ramp { low_height, high_height, dir } = cell {
                         let rise = high_height - low_height;
                         let custom;
@@ -1638,26 +1770,37 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
                         }
                     }
                     if !g.is_roof_open(c) {
-                        let tf = Transform::from_translation(center.with_y(CEILING_HEIGHT + 0.15));
-                        // Hidden: the top, and sides shared with neighbouring ceilings
-                        // or buried in tall walls.
-                        batches.batch(&a.ceiling).append_filtered(&src.ceiling, &tf, |n| {
-                            if n.y > 0.5 {
-                                return false;
-                            }
-                            match side_of(n) {
-                                Some(o) => {
-                                    let n = c + o;
-                                    let covered = if g.cell(n).is_wall() {
-                                        spawned_wall_top(g, n).is_some_and(|t| t >= CEILING_HEIGHT + 0.3)
-                                    } else {
-                                        !g.is_roof_open(n)
-                                    };
-                                    !covered
-                                }
-                                None => true,
-                            }
+                        // Ceiling underside was emitted by the greedy 2D pass above;
+                        // only emit exposed vertical rim sides bordering open-sky cells.
+                        let has_exposed_rim = RampDir::ALL.map(RampDir::offset).into_iter().any(|o| {
+                            let n = c + o;
+                            let covered = if g.cell(n).is_wall() {
+                                spawned_wall_top(g, n).is_some_and(|t| t >= CEILING_HEIGHT + 0.3)
+                            } else {
+                                !g.is_roof_open(n)
+                            };
+                            !covered
                         });
+                        if has_exposed_rim {
+                            let tf = Transform::from_translation(center.with_y(CEILING_HEIGHT + 0.15));
+                            batches.batch(&a.ceiling).append_filtered(&src.ceiling, &tf, |n| {
+                                if n.y.abs() > 0.5 {
+                                    return false;
+                                }
+                                match side_of(n) {
+                                    Some(o) => {
+                                        let n = c + o;
+                                        let covered = if g.cell(n).is_wall() {
+                                            spawned_wall_top(g, n).is_some_and(|t| t >= CEILING_HEIGHT + 0.3)
+                                        } else {
+                                            !g.is_roof_open(n)
+                                        };
+                                        !covered
+                                    }
+                                    None => false,
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -1716,8 +1859,38 @@ fn spawn_level_geometry(commands: &mut Commands, g: &LevelGrid, assets: &GameAss
 
     crate::station::fit_out(g, assets, &mut batches);
     spawn_signal_tower(commands, g, assets, &mut batches);
-    for (origin, mesh, mat) in batches.finish_chunked(meshes, level_chunk_size(), LEVEL_CHUNK_MIN_VERTICES) {
-        commands.spawn((LevelEntity, LevelBatch, Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(origin)));
+    let cs = level_chunk_size();
+    // Respect explicit SEGNALE_CHUNK_SIZE overrides for A/B comparisons; otherwise
+    // use 3-tier chunking (16 m trim, 24 m walls, 32 m ceiling/plate) while
+    // keeping emissive accents as a single batch.
+    let accent_id = a.accent_emissive.id();
+    let tiered = cs == DEFAULT_LEVEL_CHUNK_SIZE;
+    let chunked = batches.finish_chunked_by(meshes, |mat, verts| {
+        if cs <= 0.0 || mat.id() == accent_id {
+            return 0.0;
+        }
+        if tiered {
+            if verts >= HEAVY_CHUNK_MIN_VERTICES {
+                HEAVY_LEVEL_CHUNK_SIZE
+            } else if verts >= LEVEL_CHUNK_MIN_VERTICES {
+                DEFAULT_LEVEL_CHUNK_SIZE
+            } else if verts >= COARSE_CHUNK_MIN_VERTICES {
+                COARSE_LEVEL_CHUNK_SIZE
+            } else {
+                0.0
+            }
+        } else if verts >= LEVEL_CHUNK_MIN_VERTICES {
+            cs
+        } else {
+            0.0
+        }
+    });
+    for (origin, mesh, mat) in chunked {
+        let fp = meshes
+            .get(&mesh)
+            .map(|m| crate::occlusion::OcclusionFootprint::from_mesh(m, origin, g))
+            .unwrap_or_else(|| crate::occlusion::OcclusionFootprint::full_grid(g));
+        commands.spawn((LevelEntity, LevelBatch, fp, Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(origin)));
     }
     for &j in &g.jammers {
         spawn_jammer(commands, g, assets, j);

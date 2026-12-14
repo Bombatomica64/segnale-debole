@@ -1132,33 +1132,37 @@ fn bake_barrel_model(materials: &mut Assets<StandardMaterial>, meshes: &mut Asse
     let cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
     let mut b = crate::mesh_batch::MaterialBatches::new();
     let t = |y: f32, r: f32, h: f32| Transform::from_xyz(0.0, y, 0.0).with_scale(Vec3::new(r, h, r));
-    // Canister body + rolled rims.
-    b.add(&cyl, &shell, t(0.6, 0.48, 1.1));
-    for y in [0.06, 1.14] {
-        b.add(&cyl, &steel, t(y, 0.515, 0.08));
-    }
+    // Canister body + rolled rims (skip hidden buried caps).
+    b.batch(&shell).append_filtered(&cyl, &t(0.6, 0.48, 1.1), |n| n.y.abs() < 0.5);
+    b.batch(&steel).append_filtered(&cyl, &t(0.06, 0.515, 0.08), |n| n.y > -0.5);
+    b.add(&cyl, &steel, t(1.14, 0.515, 0.08));
     // Hazard stripe bands (alternating segments) above and below the core.
     for (k, y) in [0.28f32, 0.92].into_iter().enumerate() {
         for seg in 0..8 {
             let a = seg as f32 * std::f32::consts::TAU / 8.0 + k as f32 * 0.4;
             let mat = if seg % 2 == 0 { &stripe } else { &steel };
-            b.add(
+            let inward = Vec3::new(-a.cos(), 0.0, -a.sin());
+            b.batch(mat).append_filtered(
                 &cube,
-                mat,
-                Transform::from_xyz(a.cos() * 0.49, y, a.sin() * 0.49)
+                &Transform::from_xyz(a.cos() * 0.49, y, a.sin() * 0.49)
                     .with_rotation(Quat::from_rotation_y(-a))
                     .with_scale(Vec3::new(0.06, 0.14, 0.39)),
+                |n| n.dot(inward) < 0.5,
             );
         }
     }
-    // Molten coolant core band.
-    b.add(&cyl, &core, t(0.6, 0.5, 0.16));
-    // Top cap + vents + valve.
-    b.add(&cyl, &steel, t(1.2, 0.42, 0.06));
+    // Molten coolant core band (caps are buried inside the barrel shell).
+    b.batch(&core).append_filtered(&cyl, &t(0.6, 0.5, 0.16), |n| n.y.abs() < 0.5);
+    // Top cap + vents + valve (bottom faces rest flush on top of barrel).
+    b.batch(&steel).append_filtered(&cyl, &t(1.2, 0.42, 0.06), |n| n.y > -0.5);
     for k in 0..3 {
-        b.add(&cube, &steel, Transform::from_xyz(-0.18 + k as f32 * 0.18, 1.25, 0.12).with_scale(Vec3::new(0.08, 0.05, 0.22)));
+        b.batch(&steel).append_filtered(
+            &cube,
+            &Transform::from_xyz(-0.18 + k as f32 * 0.18, 1.25, 0.12).with_scale(Vec3::new(0.08, 0.05, 0.22)),
+            |n| n.y > -0.5,
+        );
     }
-    b.add(&cyl, &core, t(1.27, 0.07, 0.06));
+    b.batch(&core).append_filtered(&cyl, &t(1.27, 0.07, 0.06), |n| n.y > -0.5);
     b.finish(meshes)
 }
 
