@@ -25,6 +25,7 @@ pub mod hud;
 pub mod hud_fx;
 pub mod leaderboard;
 pub mod ui_kit;
+mod grates;
 mod links;
 mod wardens;
 pub mod level;

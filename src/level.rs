@@ -182,6 +182,7 @@ pub struct LevelGrid {
     pub width: i32,
     pub depth: i32,
     pub cells: Vec<Cell>,
+    pub(crate) covered_pits: Vec<IVec2>,
     /// Cells with no ceiling (atrium): blood-red sky above.
     pub roof_open: Vec<bool>,
     pub spawn: IVec2,
@@ -212,6 +213,7 @@ impl LevelGrid {
             width,
             depth,
             cells,
+            covered_pits: Vec::new(),
             roof_open: vec![false; (width * depth) as usize],
             spawn: IVec2::ONE,
             spawn_yaw: 0.0,
@@ -271,6 +273,13 @@ impl LevelGrid {
     /// Cell at grid coords; out of bounds is solid wall.
     pub fn cell(&self, c: IVec2) -> Cell {
         if self.in_bounds(c) { self.cells[self.idx(c)] } else { Cell::Wall }
+    }
+
+    pub(crate) fn collision_cell(&self, c: IVec2) -> Cell {
+        match self.cell(c) {
+            Cell::HazardPit if self.covered_pits.contains(&c) => Cell::Floor { height: 0.0 },
+            cell => cell,
+        }
     }
 
     pub fn set(&mut self, c: IVec2, cell: Cell) {

@@ -33,7 +33,7 @@ pub struct MoveResult {
 pub fn sample_floor_height(grid: &LevelGrid, x: f32, z: f32) -> Option<f32> {
     let c = IVec2::new((x / CELL_SIZE).floor() as i32, (z / CELL_SIZE).floor() as i32);
     let frac = Vec2::new(x / CELL_SIZE - c.x as f32, z / CELL_SIZE - c.y as f32);
-    grid.cell(c).floor_height_at_frac(frac)
+    grid.collision_cell(c).floor_height_at_frac(frac)
 }
 
 fn cell_of(x: f32, z: f32) -> IVec2 {
@@ -144,7 +144,7 @@ fn push_out(grid: &LevelGrid, mut xz: Vec2, feet: f32, radius: f32, step_height:
                 let lo = Vec2::new(cx as f32, cz as f32) * CELL_SIZE;
                 let hi = lo + Vec2::splat(CELL_SIZE);
                 let closest = xz.clamp(lo, hi);
-                let blocking = match grid.cell(c) {
+                let blocking = match grid.collision_cell(c) {
                     Cell::Wall => true,
                     cell => {
                         let frac = (closest - lo) / CELL_SIZE;
@@ -292,7 +292,7 @@ pub fn resolve_player_movement(
         on_ground = grounded;
     }
 
-    let on_hazard = grounded && matches!(grid.cell(cell_of(p.x, p.z)), Cell::HazardPit);
+    let on_hazard = grounded && matches!(grid.collision_cell(cell_of(p.x, p.z)), Cell::HazardPit);
     MoveResult { pos: p, vel, grounded, on_hazard, hit_wall, hit_ceiling, touched_ground }
 }
 

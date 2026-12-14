@@ -346,6 +346,8 @@ fn shotgun_shatters_a_crt_with_a_style_tick_and_no_material_allocation() {
         let mut q = app.world_mut().query::<&CrtMonitor>();
         q.iter(app.world()).find(|c| c.normal == crt_face.inward() && (c.bounds.center() - crt_face.anchor()).length() < 2.5).unwrap().bounds.center()
     };
+    let perp = Vec3::new(crt_face.perp().x as f32, 0.0, crt_face.perp().y as f32);
+    let exposed = spawn_demon(&mut app, EnemyKind::Imp, g.cell_center(crt_face.cell) + perp * 1.4);
     teleport(&mut app, g.cell_center(crt_face.cell) + crt_face.inward() * 0.5);
     aim_at(&mut app, target);
     step(&mut app, 3);
@@ -356,6 +358,7 @@ fn shotgun_shatters_a_crt_with_a_style_tick_and_no_material_allocation() {
     let mut q = app.world_mut().query::<&CrtMonitor>();
     let shattered: Vec<_> = q.iter(app.world()).filter(|c| c.shattered).cloned().collect();
     assert_eq!(shattered.len(), 1, "exactly the aimed CRT shattered");
+    assert!(app.world().get::<Enemy>(exposed).unwrap().stun_timer > 1.0, "CRT stunned exposed imp");
     let husk = app.world().resource::<PropAssets>().husk_mat.clone();
     let screen_mat = app.world().get::<MeshMaterial3d<StandardMaterial>>(shattered[0].screen).unwrap().0.clone();
     assert_eq!(screen_mat, husk, "screen swapped to the prewarmed cracked husk");

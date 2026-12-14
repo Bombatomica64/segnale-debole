@@ -327,6 +327,8 @@ fn screenshot_tour(
         let candidates = [IVec2::new(0, 3), IVec2::new(3, 0), IVec2::new(0, -3), IVec2::new(-3, 0)];
         candidates.into_iter().map(|o| grid.tower + o).find(|c| !grid.cell(*c).is_wall()).unwrap_or(grid.spawn)
     };
+    let grate = grid.rooms.iter().find(|r| r.feature == crate::level::RoomFeature::LavaPit)
+        .map(|r| grid.cell_center(r.center()).with_y(0.));
     // Teleports and captures happen on separate frames so each shot shows the new view.
     match (cfg.stage, cfg.timer) {
         (0, t) if t > 4.0 => {
@@ -531,6 +533,34 @@ fn screenshot_tour(
             cfg.stage = 60;
         }
         (60, t) if t > 3.2 => {
+            if let Some(pos) = grate {
+                *ext = ExtractionState::Searching { hold: 0. };
+                place_at(pos + Vec3::Z * 4.6, pos);
+                cfg.stage = 61;
+            } else {
+                cfg.stage = 65;
+            }
+        }
+        (61, t) if t > 3.8 => {
+            shot(&mut commands, &format!("grate-{}.png", grid.floor));
+            cfg.stage = 62;
+        }
+        (62, t) if t > 4.1 => {
+            let pos = grate.unwrap();
+            place_at(pos, pos - Vec3::Z);
+            cfg.timer = 0.;
+            cfg.stage = 63;
+        }
+        (63, t) if t > 0.25 => {
+            let pos = grate.unwrap();
+            place_at(pos + Vec3::Z * 4.6, pos);
+            cfg.stage = 64;
+        }
+        (64, t) if t > 1.18 => {
+            shot(&mut commands, &format!("pit-{}.png", grid.floor));
+            cfg.stage = 65;
+        }
+        (65, _) => {
             complete_floor(&mut run, &mut next);
             cfg.stage = 12;
         }
